@@ -7,13 +7,21 @@
   "bin": {
     "pq-seal": "./src/cli.js"
   },
-"scripts": {
+  "scripts": {
     "test": "node tests/security.test.js",
     "benchmark": "node tests/benchmark.js"
   },
-  "keywords": ["post-quantum", "cryptography", "ml-kem", "kyber", "x25519", "aes-gcm", "security"],
+  "keywords": [
+    "post-quantum",
+    "cryptography",
+    "ml-kem",
+    "kyber",
+    "x25519",
+    "aes-gcm",
+    "security"
+  ],
   "license": "MIT",
   "dependencies": {
-    "@noble/post-quantum": "^0.2.1"
+    "@noble/post-quantum": "^0.7.1"
   }
 }
