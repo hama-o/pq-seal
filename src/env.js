@@ -11,7 +11,27 @@ import { splitSecret, combineShares } from './shamir.js';
 
 export const ENV_HEADER_PREFIX = '# pq-seal-env-v2:';
 const MAX_ENV_HEADER_SIZE = 1024 * 1024; // 1 MiB
-const ENV_LINE_REGEX = /^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(.*)$/;
+function parseEnvLine(line) {
+  const eqIdx = line.indexOf('=');
+  if (eqIdx === -1) return null;
+
+  const left = line.slice(0, eqIdx);
+  const leftMatch = /^([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)([ \t]*)$/.exec(left);
+  if (!leftMatch) return null;
+
+  const right = line.slice(eqIdx + 1);
+  let wsEnd = 0;
+  while (wsEnd < right.length && (right[wsEnd] === ' ' || right[wsEnd] === '\t')) {
+    wsEnd++;
+  }
+
+  return {
+    prefix: leftMatch[1],
+    keyName: leftMatch[2],
+    sep: `${leftMatch[3]}=${right.slice(0, wsEnd)}`,
+    rawValue: right.slice(wsEnd),
+  };
+}
 const ENC_VALUE_REGEX = /^ENC\[PQSL-v2,iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
 
 function assertDistinctPaths(inputPath, outputPath) {
@@ -93,13 +113,13 @@ export function sealEnvContent(content, recipientsInput, options = {}) {
         throw new Error('Input .env content is already sealed with pq-seal-env-v2.');
       }
 
-      const match = line.match(ENV_LINE_REGEX);
-      if (!match) {
+      const parsed = parseEnvLine(line);
+      if (!parsed) {
         outLines.push(line);
         continue;
       }
 
-      const [, prefix, keyName, sep, rawValue] = match;
+      const { prefix, keyName, sep, rawValue } = parsed;
       const iv = crypto.randomBytes(12);
       const cipher = crypto.createCipheriv('aes-256-gcm', dek, iv);
       cipher.setAAD(buildEnvAAD(headerHash, keyName));
@@ -201,13 +221,13 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
     for (let i = 0; i < lines.length; i++) {
       if (i === headerLineIdx) continue;
       const line = lines[i];
-      const match = line.match(ENV_LINE_REGEX);
-      if (!match) {
+      const parsed = parseEnvLine(line);
+      if (!parsed) {
         outLines.push(line);
         continue;
       }
 
-      const [, prefix, keyName, sep, val] = match;
+      const { prefix, keyName, sep, rawValue: val } = parsed;
       const encMatch = val.trim().match(ENC_VALUE_REGEX);
       if (!encMatch) {
         throw new Error(`Unencrypted or malformed value detected for key "${keyName}" on line ${i + 1}.`);
