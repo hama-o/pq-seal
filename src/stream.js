@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { PROTOCOL_VERSION, wrapSecret, unwrapSecret } from './keys.js';
+import { splitSecret, combineShares } from './shamir.js';
 
 export const MAGIC = Buffer.from('PQSL', 'ascii');
 export const FORMAT_VERSION = 0x02;
@@ -36,21 +37,55 @@ async function readExact(handle, length, position) {
 
 /**
  * Encrypts a file of any size into the pq-seal v2 binary streaming format.
+ * Supports single recipient (1-of-1) or M-of-N threshold sharing across multiple recipients.
  */
-export async function encryptFileStream(inputPath, outputPath, recipientPublicKey, options = {}) {
+export async function encryptFileStream(inputPath, outputPath, recipientsInput, options = {}) {
   const chunkSize = options.chunkSize || DEFAULT_CHUNK_SIZE;
+  const recipients = Array.isArray(recipientsInput) ? recipientsInput : [recipientsInput];
+
+  if (recipients.length === 0 || recipients.length > 255) {
+    throw new Error('Between 1 and 255 recipients are required.');
+  }
+
+  const n = recipients.length;
+  const m = options.threshold !== undefined ? Number(options.threshold) : n === 1 ? 1 : n;
+
+  if (!Number.isInteger(m) || m < 1 || m > n) {
+    throw new Error(`Invalid threshold M=${m} for N=${n} recipients (require 1 <= M <= N).`);
+  }
+  if (n > 1 && m < 2) {
+    throw new Error('Threshold M must be at least 2 when sealing for multiple recipients (N > 1).');
+  }
+
+  // Ensure unique recipient IDs when using multiple recipients
+  const seenIds = new Set();
+  for (const r of recipients) {
+    const id = r.id || 'default';
+    if (seenIds.has(id)) {
+      throw new Error(`Duplicate recipient key id "${id}". Each custodian must have a unique id.`);
+    }
+    seenIds.add(id);
+  }
+
   const dek = crypto.randomBytes(32);
   const noncePrefix = crypto.randomBytes(7);
+  let wrappedRecipients;
 
-  const wrappedRecipient = wrapSecret(dek, recipientPublicKey);
+  if (n === 1) {
+    wrappedRecipients = [wrapSecret(dek, recipients[0])];
+  } else {
+    const shares = splitSecret(dek, m, n);
+    wrappedRecipients = recipients.map((pubKey, idx) => wrapSecret(shares[idx], pubKey));
+    shares.forEach((s) => s.fill(0));
+  }
 
   const headerObj = {
     version: PROTOCOL_VERSION,
     suite: 'ML-KEM-768+X25519+AES-256-GCM',
     chunkSize,
-    threshold: { m: 1, n: 1 },
+    threshold: { m, n },
     noncePrefix: noncePrefix.toString('base64'),
-    recipients: [wrappedRecipient],
+    recipients: wrappedRecipients,
   };
 
   const headerBytes = Buffer.from(JSON.stringify(headerObj), 'utf8');
@@ -78,7 +113,7 @@ export async function encryptFileStream(inputPath, outputPath, recipientPublicKe
       cipher.setAAD(aad);
       cipher.final();
       await outHandle.write(cipher.getAuthTag());
-      return { bytesEncrypted: 0, chunks: 1 };
+      return { bytesEncrypted: 0, chunks: 1, threshold: { m, n } };
     }
 
     let offset = 0;
@@ -99,7 +134,7 @@ export async function encryptFileStream(inputPath, outputPath, recipientPublicKe
       chunkIndex++;
     }
 
-    return { bytesEncrypted: fileSize, chunks: chunkIndex };
+    return { bytesEncrypted: fileSize, chunks: chunkIndex, threshold: { m, n } };
   } finally {
     dek.fill(0);
     if (inHandle) await inHandle.close();
@@ -109,8 +144,10 @@ export async function encryptFileStream(inputPath, outputPath, recipientPublicKe
 
 /**
  * Decrypts and authenticates a pq-seal v2 binary streaming file.
+ * Accepts a single unlocked private key (for 1-of-1) or an array of >= M unlocked keys (for M-of-N).
  */
-export async function decryptFileStream(inputPath, outputPath, unlockedPrivateKey) {
+export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput) {
+  const unlockedKeys = Array.isArray(unlockedKeysInput) ? unlockedKeysInput : [unlockedKeysInput];
   let inHandle;
   let outHandle;
   let success = false;
@@ -146,19 +183,51 @@ export async function decryptFileStream(inputPath, outputPath, unlockedPrivateKe
     if (headerObj.version !== PROTOCOL_VERSION) {
       throw new Error(`Unsupported protocol version: ${headerObj.version}`);
     }
-    if (headerObj.threshold?.m > 1) {
-      throw new Error('This file requires M-of-N threshold recovery (coming in v2.1.0).');
+
+    const m = headerObj.threshold?.m || 1;
+    const n = headerObj.threshold?.n || 1;
+
+    if (n === 1) {
+      const key = unlockedKeys[0];
+      if (!key) throw new Error('Private key is required.');
+      const recipientEntry =
+        headerObj.recipients.find((r) => r.id === key.id) ||
+        (headerObj.recipients.length === 1 ? headerObj.recipients[0] : null);
+
+      if (!recipientEntry) {
+        throw new Error(`No matching recipient entry found for key id "${key.id}".`);
+      }
+      dek = unwrapSecret(recipientEntry, key);
+    } else {
+      if (unlockedKeys.length < m) {
+        throw new Error(`Threshold requires at least ${m} of ${n} keys, but only ${unlockedKeys.length} provided.`);
+      }
+
+      const shares = [];
+      const usedKeyIds = new Set();
+
+      for (const key of unlockedKeys.slice(0, m)) {
+        if (usedKeyIds.has(key.id)) {
+          throw new Error(`Duplicate private key provided for custodian "${key.id}".`);
+        }
+        usedKeyIds.add(key.id);
+
+        const recipientEntry = headerObj.recipients.find((r) => r.id === key.id);
+        if (!recipientEntry) {
+          throw new Error(`Custodian "${key.id}" is not an authorized recipient of this sealed file.`);
+        }
+
+        const unwrappedShare = unwrapSecret(recipientEntry, key);
+        if (unwrappedShare.length !== 33) {
+          throw new Error(`Invalid share length unwrapped for custodian "${key.id}".`);
+        }
+        shares.push(unwrappedShare);
+      }
+
+      dek = combineShares(shares);
+      shares.forEach((s) => s.fill(0));
     }
 
-    const recipientEntry =
-      headerObj.recipients.find((r) => r.id === unlockedPrivateKey.id) ||
-      (headerObj.recipients.length === 1 ? headerObj.recipients[0] : null);
-
-    if (!recipientEntry) {
-      throw new Error(`No matching recipient entry found for key id "${unlockedPrivateKey.id}".`);
-    }
-
-    dek = unwrapSecret(recipientEntry, unlockedPrivateKey);
     const noncePrefix = Buffer.from(headerObj.noncePrefix, 'base64');
     const chunkSize = headerObj.chunkSize;
     const encryptedChunkSize = chunkSize + AUTH_TAG_LEN;
@@ -199,7 +268,7 @@ export async function decryptFileStream(inputPath, outputPath, unlockedPrivateKe
     }
 
     success = true;
-    return { bytesDecrypted: totalPlainBytes, chunks: chunkIndex };
+    return { bytesDecrypted: totalPlainBytes, chunks: chunkIndex, threshold: { m, n } };
   } finally {
     if (dek) dek.fill(0);
     if (inHandle) await inHandle.close();

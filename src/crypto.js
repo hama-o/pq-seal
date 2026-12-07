@@ -13,3 +13,8 @@ export {
   encryptFileStream,
   decryptFileStream,
 } from './stream.js';
+
+export {
+  splitSecret,
+  combineShares,
+} from './shamir.js';

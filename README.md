@@ -15,7 +15,7 @@ A **Post-Quantum Hybrid Streaming File Encryptor** combining classical elliptic-
 
 ## Roadmap
 - [x] **v2.0.0:** Passphrase-protected private keys (`scrypt`) & binary streaming format (`SPEC.md`).
-- [ ] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir's Secret Sharing over $GF(2^8)$).
+- [x] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir's Secret Sharing over $GF(2^8)$).
 - [ ] **v2.2.0:** Hybrid Digital Signatures (`ML-DSA-65` + `Ed25519`).
 - [ ] **v2.3.0:** Updated client-side Web UI for M-of-N management and file drag-and-drop.
 
@@ -38,6 +38,17 @@ node src/cli.js encrypt secret.env alice.pub.json secret.env.pqseal
 
 # 3. Decrypt and authenticate
 node src/cli.js decrypt secret.env.pqseal alice.priv.json recovered.env --passphrase "MyStrongPass2026!"
+```
+
+# 4. Seal a critical backup with 2-of-3 Post-Quantum Threshold Sharing
+```bash
+node src/cli.js keygen bob --passphrase "BobPass2026!"
+node src/cli.js keygen charlie --passphrase "CharliePass2026!"
+node src/cli.js encrypt secret.env alice.pub.json,bob.pub.json,charlie.pub.json vault.pqseal --threshold 2
+```
+# 5. Recover using any 2 of the 3 custodians
+```
+node src/cli.js decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase "MyStrongPass2026!,CharliePass2026!"
 ```
 
 ## Benchmark (vs. RSA-4096)
