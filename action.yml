@@ -90,4 +90,4 @@ runs:
           ARGS+=("--sig" "$PQ_SIG_FILE")
         fi
 
-        npx --yes "@hama-o/pq-seal@${PQ_PKG_VERSION}" "${ARGS[@]}"
+        npx --yes --package="@hama-o/pq-seal@${PQ_PKG_VERSION}" pq-seal "${ARGS[@]}"
