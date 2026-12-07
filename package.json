@@ -1,5 +1,5 @@
 {
-  "name": "pq-seal",
+"name": "@hama-o/pq-seal",
   "version": "3.2.0",
   "description": "Post-Quantum Threshold Secret Sealing & Hybrid File Encryptor (ML-KEM-768 + X25519 + Shamir M-of-N + ML-DSA-65 + .env)",
   "type": "module",
@@ -7,8 +7,8 @@
   "exports": {
     ".": "./src/crypto.js"
   },
-  "bin": {
-    "pq-seal": "./src/cli.js"
+"bin": {
+    "pq-seal": "src/cli.js"
   },
   "files": [
     "src/",

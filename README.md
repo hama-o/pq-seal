@@ -1,5 +1,6 @@
 # pq-seal
 
+[![npm version](https://img.shields.io/npm/v/%40hama-o%2Fpq-seal.svg)](https://www.npmjs.com/package/@hama-o/pq-seal)
 [![Security Tests](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml/badge.svg)](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -21,22 +22,37 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
    Optional Detached Hybrid Signature (ML-DSA-65 / FIPS 204 + Ed25519)
 ```
 
-## Key Features (v3.0.0)
+## Key Features (v3.2.0)
 - **M-of-N Post-Quantum Threshold Sealing:** Split recovery authority across `N` custodians requiring any `M` to cooperate (`2 <= M <= N <= 255`).
 - **Hybrid Post-Quantum KEM (`ML-KEM-768 + X25519`):** Both classical and post-quantum layers must be broken to compromise any share.
 - **Hybrid Digital Signatures (`ML-DSA-65 + Ed25519`):** Supports **Encrypt-then-Sign** and **Verify-then-Decrypt** with strict AND verification.
-- **Binary Streaming Format (`PQSL v2`):** Constant-memory chunked encryption with header binding, reordering protection, and truncation detection.
+- **Git-Diff-Friendly `.env` Encryption:** Seals only `.env` values while keeping variable names and comments readable, with AAD binding against key-swapping attacks.
+- **Binary Streaming Format (`PQSL v2`):** Constant-memory chunked encryption with strict parser bounds, atomic file writes, header binding, reordering protection, and truncation detection.
 - **Encrypted Keys at Rest:** All private keys (`*.priv.json`, `*.sign.priv.json`) are protected with `scrypt` + `AES-256-GCM`.
 - **Zero-Server Web UI:** Client-side browser app on GitHub Pages compatible with the `PQSL v2` binary CLI format.
 
 ## Roadmap
 - [x] **v2.0.0:** Passphrase-protected private keys (`scrypt`) & `PQSL v2` binary streaming format.
-- [x] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir over $GF(2^8)$).
+- [x] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir over `GF(2^8)`).
 - [x] **v2.2.0:** Detached Hybrid Digital Signatures (`ML-DSA-65` + `Ed25519`).
 - [x] **v2.3.0:** Client-side Web UI for `PQSL v2` binary sealing, M-of-N management, and header inspection.
 - [x] **v3.0.0:** Finalized `SPEC.md`, adversarial protocol test vectors (`tests/vectors.test.js`), and `AUDIT.md`.
+- [x] **v3.1.0:** Parser hardening (strict bounds for header, chunkSize, `scrypt`), atomic file writes, overwrite guards, and fuzzing (`tests/fuzz.test.js`).
+- [x] **v3.2.0:** Git-diff-friendly `.env` value-only sealing (`seal-env` / `unseal-env`) with key-swap protection, published on npm as `@hama-o/pq-seal`.
 
-## Quick Start
+## Installation (npm)
+```bash
+# Run directly without cloning
+npx @hama-o/pq-seal --help
+
+# Install globally (exposes the `pq-seal` CLI command)
+npm install -g @hama-o/pq-seal
+
+# Or install as a project dependency
+npm install @hama-o/pq-seal
+```
+
+### Run from Source
 ```bash
 git clone [https://github.com/hama-o/pq-seal.git](https://github.com/hama-o/pq-seal.git)
 cd pq-seal
@@ -47,39 +63,32 @@ npm run benchmark
 
 ## CLI Usage
 
+*(If running from source without global install, replace `pq-seal` with `node src/cli.js`.)*
+
 ### 1. M-of-N Post-Quantum Threshold Sealing (2-of-3)
 ```bash
 # Generate hybrid KEM keypairs for 3 custodians
-node src/cli.js keygen alice --passphrase "AlicePass2026!"
-node src/cli.js keygen bob --passphrase "BobPass2026!"
-node src/cli.js keygen charlie --passphrase "CharliePass2026!"
+pq-seal keygen alice --passphrase "AlicePass2026!"
+pq-seal keygen bob --passphrase "BobPass2026!"
+pq-seal keygen charlie --passphrase "CharliePass2026!"
 
 # Seal a file requiring any 2 of 3 custodians
-node src/cli.js encrypt vault.env alice.pub.json,bob.pub.json,charlie.pub.json vault.pqseal --threshold 2
+pq-seal encrypt vault.env alice.pub.json,bob.pub.json,charlie.pub.json vault.pqseal --threshold 2
 
 # Recover using any 2 custodians (e.g., alice + charlie)
-node src/cli.js decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase "AlicePass2026!,CharliePass2026!"
+pq-seal decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase "AlicePass2026!,CharliePass2026!"
 ```
 
 ### 2. Hybrid Signatures (Encrypt-then-Sign & Verify-then-Decrypt)
 ```bash
 # Generate separate signing keypair (ML-DSA-65 + Ed25519)
-node src/cli.js keygen-sign officer --passphrase "OfficerPass2026!"
+pq-seal keygen-sign officer --passphrase "OfficerPass2026!"
 
 # Encrypt and sign in one step
-node src/cli.js encrypt vault.env alice.pub.json,bob.pub.json,charlie.pub.json vault.pqseal --threshold 2 --sign officer.sign.priv.json --sign-passphrase "OfficerPass2026!"
+pq-seal encrypt vault.env alice.pub.json,bob.pub.json,charlie.pub.json vault.pqseal --threshold 2 --sign officer.sign.priv.json --sign-passphrase "OfficerPass2026!"
 
 # Verify signature BEFORE decrypting
-node src/cli.js decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase "AlicePass2026!,CharliePass2026!" --verify officer.sign.pub.json
-```
-## Installation (npm)
-```bash
-# Run directly without cloning
-npx pq-seal --help
-
-# Or install globally / as a project dependency
-npm install -g pq-seal
-npm install pq-seal
+pq-seal decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase "AlicePass2026!,CharliePass2026!" --verify officer.sign.pub.json
 ```
 
 ### 3. Git-Diff-Friendly `.env` Value Encryption (v3.2.0)
@@ -98,7 +107,7 @@ import {
   unlockPrivateKey,
   sealEnvContent,
   unsealEnvContent,
-} from 'pq-seal';
+} from '@hama-o/pq-seal';
 
 const alice = generateHybridKeypair('alice', 'StrongPass2026!');
 const { sealedContent } = sealEnvContent('API_KEY=sk_live_123', alice.publicKey);
@@ -108,6 +117,7 @@ const unlocked = unlockPrivateKey(alice.privateKey, 'StrongPass2026!');
 const { plaintextContent } = unsealEnvContent(sealedContent, unlocked);
 console.log(plaintextContent);
 ```
+
 ## Benchmark (vs. RSA-4096)
 Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
 
