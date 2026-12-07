@@ -1,6 +1,6 @@
 # pq-seal v2 Cryptographic Protocol Specification
 
-- **Status:** Draft (Target: `v2.0.0` – `v2.2.0`)
+- **Status:** Stable (Reference Implementation: v3.0.0)
 - **Protocol Identifier:** `pq-seal-v2`
 - **Primary Goals:** Post-Quantum Hybrid Encryption, Streaming Large-File Support, Passphrase-Protected Keys, and M-of-N Threshold Secret Sharing.
 
@@ -131,7 +131,24 @@ When `threshold.n > 1` and `2 <= threshold.m <= threshold.n <= 255`:
 
 ---
 
-## 7. Threat Model & Non-Goals
+## 7. Detached Hybrid Digital Signatures (`.pqsig`)
+
+`pq-seal` enforces strict **Key Separation** between encryption keys (`ML-KEM-768 + X25519`) and signing keys (`ML-DSA-65 + Ed25519`).
+
+### 7.1 Signing Key Protection at Rest (`*.sign.priv.json`)
+Encrypted with `scrypt (N=32768, r=8, p=1)` + `AES-256-GCM` using:
+```text
+AAD = "pq-seal-v2:signing-key:scrypt-aes256gcm"
+```
+
+### 7.2 Streaming Signing & Hybrid AND Verification
+1. Compute `fileDigest = SHA-256(fileStream)` in constant memory.
+2. Construct the domain-separated signing input:
+   ```text
+   message = "pq-seal-v2:sig:ML-DSA-65+Ed25519:sha256:" || fileDigest (32 B) || ":" || signerId
+   ```
+3. Sign `message` independently with both `Ed25519` and `ML-DSA-65` (NIST FIPS 204).
+4. Verification MUST validate `fileDigest` (using constant-time comparison), `signerId`, **and BOTH** `Ed25519` and `ML-DSA-65`. If either signature fails, verification MUST reject the file.
 
 ### In Scope (Protected Against)
 - **Harvest Now, Decrypt Later (HNDL):** Adversaries capturing `.pqseal` files today and attempting decryption with future quantum computers.

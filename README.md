@@ -3,21 +3,38 @@
 [![Security Tests](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml/badge.svg)](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Live Browser Demo (v2.3 Client-Side — M-of-N & Drag-and-Drop):** [Try pq-seal online](https://hama-o.github.io/pq-seal/) | **Protocol Specification:** [SPEC.md](SPEC.md) | **Security Policy:** [SECURITY.md](SECURITY.md)
+> **Live Web UI (100% Client-Side):** [Try pq-seal online](https://hama-o.github.io/pq-seal/) | **Protocol Spec:** [SPEC.md](SPEC.md) | **Self-Audit:** [AUDIT.md](AUDIT.md) | **Security Policy:** [SECURITY.md](SECURITY.md)
 
-A **Post-Quantum Hybrid Streaming File Encryptor** combining classical elliptic-curve cryptography (**X25519**) with NIST-standardized post-quantum cryptography (**ML-KEM-768 / FIPS 203**) and chunked **AES-256-GCM**.
+**Post-Quantum Threshold Secret Sealing & Hybrid File Encryption.**
+`pq-seal` protects critical files (`.env`, backups, vault archives) against *Harvest Now, Decrypt Later* quantum attacks while enforcing **M-of-N Separation of Duties**—ensuring no single custodian can recover a sealed secret alone.
 
-## Key Features (v2.0.0)
-- **Hybrid Post-Quantum KEM:** Combines `X25519` + `ML-KEM-768` via `HKDF-SHA256` (both must be broken to compromise data).
-- **Binary Streaming Format (`PQSL v2`):** Encrypts multi-gigabyte files in 64 KB chunks with constant memory usage and protection against header tampering, chunk reordering, and truncation attacks.
-- **Encrypted Keys at Rest:** Private keys (`*.priv.json`) are encrypted using `scrypt` (`N=32768, r=8, p=1`) + `AES-256-GCM`.
-- **Zero-Trust Security Tests:** Automated test suite verifying tamper detection, truncation rejection, reordering rejection, and passphrase protection.
+## Architecture (4-Layer Design)
+```text
+Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chunkIndex + isFinal AAD)
+                        ▲
+                 Random 256-bit DEK
+                        │
+        Shamir's Secret Sharing over GF(2^8) (M-of-N shares)
+                        │
+   Per-Custodian Hybrid KEM (ML-KEM-768 / FIPS 203 + X25519 + HKDF-SHA256)
+                        │
+   Optional Detached Hybrid Signature (ML-DSA-65 / FIPS 204 + Ed25519)
+```
+
+## Key Features (v3.0.0)
+- **M-of-N Post-Quantum Threshold Sealing:** Split recovery authority across `N` custodians requiring any `M` to cooperate (`2 <= M <= N <= 255`).
+- **Hybrid Post-Quantum KEM (`ML-KEM-768 + X25519`):** Both classical and post-quantum layers must be broken to compromise any share.
+- **Hybrid Digital Signatures (`ML-DSA-65 + Ed25519`):** Supports **Encrypt-then-Sign** and **Verify-then-Decrypt** with strict AND verification.
+- **Binary Streaming Format (`PQSL v2`):** Constant-memory chunked encryption with header binding, reordering protection, and truncation detection.
+- **Encrypted Keys at Rest:** All private keys (`*.priv.json`, `*.sign.priv.json`) are protected with `scrypt` + `AES-256-GCM`.
+- **Zero-Server Web UI:** Client-side browser app on GitHub Pages compatible with the `PQSL v2` binary CLI format.
 
 ## Roadmap
-- [x] **v2.0.0:** Passphrase-protected private keys (`scrypt`) & binary streaming format (`SPEC.md`).
-- [x] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir's Secret Sharing over $GF(2^8)$).
-- [x] **v2.2.0:** Hybrid Digital Signatures (`ML-DSA-65` + `Ed25519`).
-- [x] **v2.3.0:** Updated client-side Web UI for M-of-N management and file drag-and-drop.
+- [x] **v2.0.0:** Passphrase-protected private keys (`scrypt`) & `PQSL v2` binary streaming format.
+- [x] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir over $GF(2^8)$).
+- [x] **v2.2.0:** Detached Hybrid Digital Signatures (`ML-DSA-65` + `Ed25519`).
+- [x] **v2.3.0:** Client-side Web UI for `PQSL v2` binary sealing, M-of-N management, and header inspection.
+- [x] **v3.0.0:** Finalized `SPEC.md`, adversarial protocol test vectors (`tests/vectors.test.js`), and `AUDIT.md`.
 
 ## Quick Start
 ```bash
@@ -28,38 +45,43 @@ npm test
 npm run benchmark
 ```
 
-## CLI Usage (v2)
+## CLI Usage
+
+### 1. M-of-N Post-Quantum Threshold Sealing (2-of-3)
 ```bash
-# 1. Generate a passphrase-protected hybrid keypair
-node src/cli.js keygen alice --passphrase "MyStrongPass2026!"
-
-# 2. Encrypt any file (streaming binary format)
-node src/cli.js encrypt secret.env alice.pub.json secret.env.pqseal
-
-# 3. Decrypt and authenticate
-node src/cli.js decrypt secret.env.pqseal alice.priv.json recovered.env --passphrase "MyStrongPass2026!"
-```
-
-# 4. Seal a critical backup with 2-of-3 Post-Quantum Threshold Sharing
-```bash
+# Generate hybrid KEM keypairs for 3 custodians
+node src/cli.js keygen alice --passphrase "AlicePass2026!"
 node src/cli.js keygen bob --passphrase "BobPass2026!"
 node src/cli.js keygen charlie --passphrase "CharliePass2026!"
-node src/cli.js encrypt secret.env alice.pub.json,bob.pub.json,charlie.pub.json vault.pqseal --threshold 2
+
+# Seal a file requiring any 2 of 3 custodians
+node src/cli.js encrypt vault.env alice.pub.json,bob.pub.json,charlie.pub.json vault.pqseal --threshold 2
+
+# Recover using any 2 custodians (e.g., alice + charlie)
+node src/cli.js decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase "AlicePass2026!,CharliePass2026!"
 ```
-# 5. Recover using any 2 of the 3 custodians
-```
-node src/cli.js decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase "MyStrongPass2026!,CharliePass2026!"
+
+### 2. Hybrid Signatures (Encrypt-then-Sign & Verify-then-Decrypt)
+```bash
+# Generate separate signing keypair (ML-DSA-65 + Ed25519)
+node src/cli.js keygen-sign officer --passphrase "OfficerPass2026!"
+
+# Encrypt and sign in one step
+node src/cli.js encrypt vault.env alice.pub.json,bob.pub.json,charlie.pub.json vault.pqseal --threshold 2 --sign officer.sign.priv.json --sign-passphrase "OfficerPass2026!"
+
+# Verify signature BEFORE decrypting
+node src/cli.js decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase "AlicePass2026!,CharliePass2026!" --verify officer.sign.pub.json
 ```
 
 ## Benchmark (vs. RSA-4096)
 Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
 
-| Operation | pq-seal v2 (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |
+| Operation | pq-seal (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |
 | :--- | :--- | :--- |
 | **Key Generation** | 178.46 ms *(incl. scrypt)* | 1836.89 ms *(unencrypted)* |
 | **Encrypt (1 MB)** | 16.89 ms *(streaming)* | 1.87 ms *(in-memory)* |
 | **Decrypt (1 MB)** | 17.36 ms *(streaming)* | 12.24 ms *(in-memory)* |
 | **Quantum Resistant?** | Yes (NIST FIPS 203) | No (Vulnerable to Shor's Algorithm) |
 
-## Security Model & Disclaimer
-Built on audited primitives (`node:crypto` and `@noble/post-quantum`). See [SPEC.md](SPEC.md) for the formal protocol design and [SECURITY.md](SECURITY.md) for threat model and audit status.
+## Security & Audit Status
+This project has completed an internal self-audit ([AUDIT.md](AUDIT.md)) and formal protocol specification ([SPEC.md](SPEC.md)), but has **not** undergone an independent third-party cryptographic audit. See [SECURITY.md](SECURITY.md) before using for high-value production secrets.
