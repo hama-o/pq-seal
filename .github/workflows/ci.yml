@@ -20,7 +20,8 @@ jobs:
           node-version: ${{ matrix.node-version }}
       - run: npm ci
       - run: npm test
- test-action:
+
+  test-action:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,4 +48,4 @@ jobs:
           output: sample.restored.env
           passphrase: "CiTestPass2026!"
       - name: Verify round-trip
-        run: diff -u sample.env sample.restored.env     
+        run: diff -u sample.env sample.restored.env
