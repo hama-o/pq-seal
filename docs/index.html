@@ -3,27 +3,66 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>pq-seal — Post-Quantum Hybrid Encryptor (Live Demo)</title>
+  <title>pq-seal v2.3 — Post-Quantum Threshold Secret Sealing (Web UI)</title>
   <style>
-    :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e; --accent: #2f81f7; --ok: #3fb950; --err: #f85149; }
+    :root {
+      --bg: #0d1117; --card: #161b22; --panel: #0f141c; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e; --accent: #2f81f7; --ok: #3fb950;
+      --err: #f85149; --warn: #d29922;
+    }
     * { box-sizing: border-box; }
     body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 24px; line-height: 1.5; }
-    .container { max-width: 920px; margin: 0 auto; }
-    header { border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 24px; }
-    h1 { margin: 0 0 6px; font-size: 1.7rem; }
-    .badge { display: inline-block; font-size: 0.78rem; padding: 3px 10px; border-radius: 999px; background: #1f2937; border: 1px solid var(--border); color: var(--ok); }
+    .container { max-width: 980px; margin: 0 auto; }
+    header { border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 22px; }
+    h1 { margin: 0 0 6px; font-size: 1.65rem; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .badge { font-size: 0.76rem; padding: 3px 10px; border-radius: 999px; background: #1f2937; border: 1px solid var(--border); color: var(--ok); font-weight: 600; }
+    .badge.pq { color: #79c0ff; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 18px; }
-    h2 { margin: 0 0 12px; font-size: 1.1rem; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-    @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
-    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
-    textarea { width: 100%; min-height: 110px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-family: ui-monospace, monospace; font-size: 0.8rem; resize: vertical; }
-    button { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 9px 16px; font-weight: 600; cursor: pointer; margin-top: 10px; margin-right: 8px; }
-    button.secondary { background: #21262d; border: 1px solid var(--border); }
+    h2 { margin: 0 0 12px; font-size: 1.1rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+    .field { flex: 1; min-width: 160px; }
+    label { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 5px; }
+    input[type="text"], input[type="password"], input[type="number"] {
+      width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 8px 10px; font-size: 0.88rem;
+    }
+    button {
+      background: var(--accent); color: #fff; border: none; border-radius: 6px;
+      padding: 8px 14px; font-weight: 600; font-size: 0.86rem; cursor: pointer;
+    }
+    button.secondary { background: #21262d; border: 1px solid var(--border); color: var(--text); }
+    button.danger { background: #3c1618; border: 1px solid #6e2b2e; color: #ff7b72; }
     button:hover { opacity: 0.9; }
-    .status { margin-top: 10px; font-size: 0.85rem; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .dropzone {
+      border: 2px dashed var(--border); border-radius: 8px; padding: 24px; text-align: center;
+      background: var(--panel); cursor: pointer; transition: border-color 0.15s; margin-bottom: 12px;
+    }
+    .dropzone.dragover { border-color: var(--accent); background: #132033; }
+    .dropzone p { margin: 0; color: var(--muted); font-size: 0.9rem; }
+    .dropzone strong { color: var(--text); }
+    .custodian-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; margin-top: 12px; }
+    .custodian {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+      font-size: 0.84rem;
+    }
+    .custodian-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .custodian-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+    .custodian-actions button { padding: 4px 8px; font-size: 0.75rem; }
+    .inspector {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+      font-family: ui-monospace, monospace; font-size: 0.8rem; margin: 10px 0; display: none;
+    }
+    .status { margin-top: 10px; font-size: 0.86rem; min-height: 1.2em; }
     .ok { color: var(--ok); }
     .err { color: var(--err); }
+    .warn { color: var(--warn); }
+    .pill { display: inline-block; padding: 2px 7px; border-radius: 4px; background: #21262d; font-size: 0.75rem; margin-right: 4px; }
+    .check-grid { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+    .check-item {
+      display: flex; align-items: center; gap: 6px; background: var(--panel);
+      border: 1px solid var(--border); padding: 6px 10px; border-radius: 6px; font-size: 0.85rem; cursor: pointer;
+    }
     footer { text-align: center; color: var(--muted); font-size: 0.82rem; margin-top: 24px; }
     a { color: var(--accent); text-decoration: none; }
   </style>
@@ -31,61 +70,123 @@
 <body>
   <div class="container">
     <header>
-      <h1>pq-seal <span class="badge">100% Client-Side • Zero Server</span></h1>
+      <h1>
+        pq-seal v2.3
+        <span class="badge">100% Client-Side • Zero Server</span>
+        <span class="badge pq">PQSL v2 • CLI Compatible</span>
+      </h1>
       <p style="color: var(--muted); margin: 4px 0 0;">
-        Post-Quantum Hybrid Encryptor (<strong>ML-KEM-768 + X25519 + AES-256-GCM</strong>). Compatible with the <code>pq-seal</code> CLI.
+        Post-Quantum Threshold Secret Sealing: <strong>ML-KEM-768 (FIPS 203) + X25519 + Shamir GF(2<sup>8</sup>) + Chunked AES-256-GCM</strong>.
       </p>
     </header>
 
+    <!-- SECTION 1: CUSTODIANS & KEYS -->
     <section class="card">
-      <h2>1. Generate Hybrid Keypair</h2>
-      <button id="btnKeygen">Generate ML-KEM-768 + X25519 Keys</button>
-      <div id="keygenStatus" class="status"></div>
-      <div class="grid" style="margin-top: 12px;">
-        <div>
-          <label>Public Key (Share safely)</label>
-          <textarea id="pubKey" placeholder="Click Generate or paste a .pub.json key..."></textarea>
+      <h2>
+        <span>1. Custodians & Hybrid Keys (scrypt Protected)</span>
+        <button id="btnQuickDemo" class="secondary">Quick Setup: 3 Demo Custodians (Alice, Bob, Charlie)</button>
+      </h2>
+
+      <div class="row">
+        <div class="field">
+          <label>Custodian ID</label>
+          <input id="newKeyId" type="text" placeholder="e.g. alice" value="alice" />
         </div>
-        <div>
-          <label>Private Key (Keep secret — never leaves your browser)</label>
-          <textarea id="privKey" placeholder="Click Generate or paste a .priv.json key..."></textarea>
+        <div class="field">
+          <label>Passphrase (for scrypt key protection)</label>
+          <input id="newKeyPass" type="password" placeholder="Strong passphrase" value="DemoPass2026!" />
+        </div>
+        <button id="btnAddKey">Generate Keypair</button>
+        <button id="btnImportKey" class="secondary">Import .pub / .priv JSON</button>
+        <input id="fileKeyImport" type="file" accept=".json" multiple hidden />
+      </div>
+
+      <div id="keyStatus" class="status"></div>
+      <div id="custodianList" class="custodian-list"></div>
+    </section>
+
+    <!-- SECTION 2: SEAL (ENCRYPT) -->
+    <section class="card">
+      <h2>2. Seal File (M-of-N Post-Quantum Binary Streaming)</h2>
+
+      <div id="dropEnc" class="dropzone">
+        <p><strong>Drag & drop any file here</strong> or click to browse (or use a sample file below)</p>
+        <input id="fileEncInput" type="file" hidden />
+      </div>
+
+      <div class="row" style="margin-bottom: 10px;">
+        <button id="btnSampleFile" class="secondary">Load Sample .env File</button>
+        <div class="field" style="max-width: 180px;">
+          <label>Threshold (M required)</label>
+          <input id="thresholdM" type="number" min="1" max="255" value="2" />
         </div>
       </div>
-    </section>
 
-    <section class="card">
-      <h2>2. Encrypt Secret (Hybrid KEM + AES-256-GCM)</h2>
-      <label>Plaintext (e.g., .env secrets or sensitive message)</label>
-      <textarea id="plaintext" placeholder="API_KEY=sk_live_quantum_safe_2026"></textarea>
-      <button id="btnEncrypt">Encrypt</button>
-      <button id="btnTamper" class="secondary">Simulate Tampering (Modify 1 Byte)</button>
+      <label>Select Authorized Recipients (N):</label>
+      <div id="encRecipients" class="check-grid"></div>
+
+      <div class="row" style="margin-top: 10px;">
+        <button id="btnEncrypt">Seal to .pqseal (Binary v2)</button>
+        <button id="btnDownloadSealed" class="secondary" disabled>Download .pqseal</button>
+        <button id="btnSendToDecrypt" class="secondary" disabled>Load into Unseal Panel</button>
+        <button id="btnTamper" class="danger" disabled>Simulate 1-Byte Tampering</button>
+      </div>
       <div id="encStatus" class="status"></div>
-      <label style="margin-top: 12px;">Encrypted Envelope (.pqseal JSON)</label>
-      <textarea id="envelope" placeholder="Encrypted output will appear here..."></textarea>
     </section>
 
+    <!-- SECTION 3: UNSEAL (DECRYPT) -->
     <section class="card">
-      <h2>3. Decrypt & Verify Integrity</h2>
-      <button id="btnDecrypt">Decrypt Envelope</button>
+      <h2>3. Unseal & Verify (M-of-N Threshold Recovery)</h2>
+
+      <div id="dropDec" class="dropzone">
+        <p><strong>Drag & drop a .pqseal file here</strong> (from Web UI or CLI) or click to browse</p>
+        <input id="fileDecInput" type="file" accept=".pqseal" hidden />
+      </div>
+
+      <div id="headerInspector" class="inspector"></div>
+
+      <label>Select at least M Custodians to Cooperate:</label>
+      <div id="decCustodians" class="check-grid"></div>
+
+      <div class="row" style="margin-top: 10px;">
+        <div class="field" style="max-width: 300px;">
+          <label>Passphrase (used if key is locked)</label>
+          <input id="decPassphrase" type="password" placeholder="Leave default if same as key" value="DemoPass2026!" />
+        </div>
+        <button id="btnDecrypt">Unseal & Authenticate</button>
+        <button id="btnDownloadPlain" class="secondary" disabled>Download Recovered File</button>
+      </div>
       <div id="decStatus" class="status"></div>
-      <label style="margin-top: 12px;">Recovered Plaintext</label>
-      <textarea id="decrypted" readonly placeholder="Decrypted & verified text will appear here..."></textarea>
     </section>
 
     <footer>
-      Open-source on <a href="https://github.com/hama-o/pq-seal" target="_blank">GitHub (hama-o/pq-seal)</a> • NIST FIPS 203 Hybrid Design
+      Open-source on <a href="https://github.com/hama-o/pq-seal" target="_blank">GitHub (hama-o/pq-seal)</a> •
+      <a href="https://github.com/hama-o/pq-seal/blob/main/SPEC.md" target="_blank">Protocol SPEC.md</a> •
+      Compatible with <code>pq-seal v2.x</code> CLI
     </footer>
   </div>
 
   <script type="module">
-    import { ml_kem768 } from 'https://esm.sh/@noble/post-quantum@0.2.1/ml-kem';
+    import { ml_kem768 } from 'https://esm.sh/@noble/post-quantum@0.7.1/ml-kem.js';
     import { x25519 } from 'https://esm.sh/@noble/curves@1.8.1/ed25519';
+    import { scryptAsync } from 'https://esm.sh/@noble/hashes@1.7.1/scrypt';
 
-    const PROTOCOL_VERSION = 'pq-seal-v1';
-    const AAD = new TextEncoder().encode(`${PROTOCOL_VERSION}:ML-KEM-768+X25519+AES-256-GCM`);
+    // --- Protocol Constants (SPEC.md v2) ---
+    const PROTOCOL_VERSION = 'pq-seal-v2';
+    const MAGIC = new Uint8Array([0x50, 0x51, 0x53, 0x4c]); // "PQSL"
+    const FORMAT_VERSION = 0x02;
+    const CHUNK_SIZE = 65536;
+    const AUTH_TAG_LEN = 16;
+    const SCRYPT_PARAMS = { N: 32768, r: 8, p: 1, dkLen: 32 };
+
+    const encUTF8 = (s) => new TextEncoder().encode(s);
+    const decUTF8 = (b) => new TextDecoder().decode(b);
+    const KEY_AT_REST_AAD = encUTF8(`${PROTOCOL_VERSION}:private-key:scrypt-aes256gcm`);
+    const WRAP_INFO_PREFIX = `${PROTOCOL_VERSION}:wrap:ML-KEM-768+X25519`;
     const SPKI_PREFIX = new Uint8Array([0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x6e,0x03,0x21,0x00]);
     const PKCS8_PREFIX = new Uint8Array([0x30,0x2e,0x02,0x01,0x00,0x30,0x05,0x06,0x03,0x2b,0x65,0x6e,0x04,0x22,0x04,0x20]);
 
+    // --- Byte Utilities ---
     const concat = (...arrs) => {
       const total = arrs.reduce((s, a) => s + a.length, 0);
       const out = new Uint8Array(total);
@@ -93,126 +194,510 @@
       for (const a of arrs) { out.set(a, off); off += a.length; }
       return out;
     };
-
     const toB64 = (bytes) => {
       let bin = '';
       for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
       return btoa(bin);
     };
+    const fromB64 = (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0));
 
-    const fromB64 = (str) => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+    // --- Shamir's Secret Sharing over GF(2^8) (0x11b) ---
+    const EXP = new Uint8Array(512);
+    const LOG = new Uint8Array(256);
+    (() => {
+      let x = 1;
+      for (let i = 0; i < 255; i++) {
+        EXP[i] = x; EXP[i + 255] = x; LOG[x] = i;
+        const x2 = (x << 1) ^ (x & 0x80 ? 0x11b : 0);
+        x = (x2 ^ x) & 0xff;
+      }
+    })();
+    const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]]);
+    const gfDiv = (a, b) => { if (b === 0) throw new Error('GF div0'); return a === 0 ? 0 : EXP[LOG[a] + 255 - LOG[b]]; };
 
-    async function deriveAesKey(ikm, salt, usage) {
-      const baseKey = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
-      return crypto.subtle.deriveKey(
-        { name: 'HKDF', hash: 'SHA-256', salt, info: AAD },
-        baseKey,
-        { name: 'AES-GCM', length: 256 },
-        false,
-        [usage]
-      );
+    function splitSecret(secret, m, n) {
+      const shares = Array.from({ length: n }, (_, idx) => {
+        const b = new Uint8Array(secret.length + 1);
+        b[0] = idx + 1;
+        return b;
+      });
+      for (let b = 0; b < secret.length; b++) {
+        const coeffs = crypto.getRandomValues(new Uint8Array(m - 1));
+        for (let i = 0; i < n; i++) {
+          const x = i + 1;
+          let y = 0;
+          for (let k = m - 2; k >= 0; k--) y = gfMul(y, x) ^ coeffs[k];
+          shares[i][b + 1] = gfMul(y, x) ^ secret[b];
+        }
+      }
+      return shares;
     }
 
-    const $ = (id) => document.getElementById(id);
+    function combineShares(shares) {
+      const m = shares.length;
+      const len = shares[0].length - 1;
+      const out = new Uint8Array(len);
+      const basis = new Uint8Array(m);
+      for (let i = 0; i < m; i++) {
+        let b = 1;
+        for (let j = 0; j < m; j++) {
+          if (i !== j) b = gfMul(b, gfDiv(shares[j][0], shares[j][0] ^ shares[i][0]));
+        }
+        basis[i] = b;
+      }
+      for (let byteIdx = 0; byteIdx < len; byteIdx++) {
+        let acc = 0;
+        for (let i = 0; i < m; i++) acc ^= gfMul(shares[i][byteIdx + 1], basis[i]);
+        out[byteIdx] = acc;
+      }
+      return out;
+    }
 
-    $('btnKeygen').onclick = () => {
-      const t0 = performance.now();
+    // --- Hybrid Keys & scrypt At-Rest Protection ---
+    async function generateHybridKeypair(id, passphrase) {
       const xPriv = x25519.utils.randomPrivateKey();
       const xPub = x25519.getPublicKey(xPriv);
       const pq = ml_kem768.keygen();
 
-      const pubObj = {
-        version: PROTOCOL_VERSION,
-        x25519: toB64(concat(SPKI_PREFIX, xPub)),
-        ml_kem768: toB64(pq.publicKey)
-      };
-      const privObj = {
-        version: PROTOCOL_VERSION,
-        x25519: toB64(concat(PKCS8_PREFIX, xPriv)),
-        ml_kem768: toB64(pq.secretKey)
-      };
+      const xPubB64 = toB64(concat(SPKI_PREFIX, xPub));
+      const xPrivB64 = toB64(concat(PKCS8_PREFIX, xPriv));
+      const pqPubB64 = toB64(pq.publicKey);
+      const pqPrivB64 = toB64(pq.secretKey);
 
-      $('pubKey').value = JSON.stringify(pubObj, null, 2);
-      $('privKey').value = JSON.stringify(privObj, null, 2);
-      $('keygenStatus').innerHTML = `<span class="ok">[+] Hybrid keypair generated in ${(performance.now() - t0).toFixed(2)} ms.</span>`;
+      const salt = crypto.getRandomValues(new Uint8Array(32));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const kekBytes = await scryptAsync(encUTF8(passphrase), salt, SCRYPT_PARAMS);
+      const kek = await crypto.subtle.importKey('raw', kekBytes, 'AES-GCM', false, ['encrypt']);
+      const payload = encUTF8(JSON.stringify({ x25519: xPrivB64, ml_kem768: pqPrivB64 }));
+      const enc = new Uint8Array(await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: KEY_AT_REST_AAD, tagLength: 128 }, kek, payload
+      ));
+
+      return {
+        publicKey: { version: PROTOCOL_VERSION, id, x25519: xPubB64, ml_kem768: pqPubB64 },
+        privateKey: {
+          version: PROTOCOL_VERSION, id,
+          kdf: { name: 'scrypt', N: SCRYPT_PARAMS.N, r: SCRYPT_PARAMS.r, p: SCRYPT_PARAMS.p },
+          salt: toB64(salt), iv: toB64(iv),
+          authTag: toB64(enc.slice(-16)), ciphertext: toB64(enc.slice(0, -16))
+        }
+      };
+    }
+
+    async function unlockPrivateKey(encPriv, passphrase) {
+      const { N, r, p } = encPriv.kdf;
+      const salt = fromB64(encPriv.salt);
+      const iv = fromB64(encPriv.iv);
+      const kekBytes = await scryptAsync(encUTF8(passphrase), salt, { N, r, p, dkLen: 32 });
+      const kek = await crypto.subtle.importKey('raw', kekBytes, 'AES-GCM', false, ['decrypt']);
+      const combined = concat(fromB64(encPriv.ciphertext), fromB64(encPriv.authTag));
+      try {
+        const plain = new Uint8Array(await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: KEY_AT_REST_AAD, tagLength: 128 }, kek, combined
+        ));
+        const parsed = JSON.parse(decUTF8(plain));
+        return { version: PROTOCOL_VERSION, id: encPriv.id || 'default', x25519: parsed.x25519, ml_kem768: parsed.ml_kem768 };
+      } catch {
+        throw new Error(`Invalid passphrase for custodian "${encPriv.id}".`);
+      }
+    }
+
+    async function deriveAesKey(ikm, salt, info, usage) {
+      const base = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+      return crypto.subtle.deriveKey(
+        { name: 'HKDF', hash: 'SHA-256', salt, info },
+        base, { name: 'AES-GCM', length: 256 }, false, [usage]
+      );
+    }
+
+    async function wrapSecret(secretBytes, pubKey) {
+      const id = pubKey.id || 'default';
+      const info = encUTF8(WRAP_INFO_PREFIX + id);
+      const ephPriv = x25519.utils.randomPrivateKey();
+      const ephPub = x25519.getPublicKey(ephPriv);
+      const ssClassical = x25519.getSharedSecret(ephPriv, fromB64(pubKey.x25519).slice(-32));
+      const { cipherText: pqCt, sharedSecret: ssPq } = ml_kem768.encapsulate(fromB64(pubKey.ml_kem768));
+
+      const salt = crypto.getRandomValues(new Uint8Array(32));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const wk = await deriveAesKey(concat(ssClassical, ssPq), salt, info, 'encrypt');
+      const enc = new Uint8Array(await crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv, additionalData: info, tagLength: 128 }, wk, secretBytes
+      ));
+      return {
+        id,
+        ephemeralX25519Pub: toB64(concat(SPKI_PREFIX, ephPub)),
+        pqCipherText: toB64(pqCt),
+        salt: toB64(salt), iv: toB64(iv),
+        authTag: toB64(enc.slice(-16)), wrappedSecret: toB64(enc.slice(0, -16))
+      };
+    }
+
+    async function unwrapSecret(entry, unlockedPriv) {
+      const id = entry.id || 'default';
+      const info = encUTF8(WRAP_INFO_PREFIX + id);
+      const ssClassical = x25519.getSharedSecret(
+        fromB64(unlockedPriv.x25519).slice(-32),
+        fromB64(entry.ephemeralX25519Pub).slice(-32)
+      );
+      const ssPq = ml_kem768.decapsulate(fromB64(entry.pqCipherText), fromB64(unlockedPriv.ml_kem768));
+      const wk = await deriveAesKey(concat(ssClassical, ssPq), fromB64(entry.salt), info, 'decrypt');
+      const combined = concat(fromB64(entry.wrappedSecret), fromB64(entry.authTag));
+      return new Uint8Array(await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: fromB64(entry.iv), additionalData: info, tagLength: 128 }, wk, combined
+      ));
+    }
+
+    // --- PQSL v2 Chunked Binary Format ---
+    function buildNonce(prefix, idx, isFinal) {
+      const n = new Uint8Array(12);
+      n.set(prefix, 0);
+      new DataView(n.buffer).setUint32(7, idx, false);
+      n[11] = isFinal ? 1 : 0;
+      return n;
+    }
+
+    function buildChunkAAD(headerHash, idx, isFinal) {
+      const a = new Uint8Array(37);
+      a.set(headerHash, 0);
+      new DataView(a.buffer).setUint32(32, idx, false);
+      a[36] = isFinal ? 1 : 0;
+      return a;
+    }
+
+    async function sealBytesPQSLv2(plainBytes, pubKeys, thresholdM) {
+      const n = pubKeys.length;
+      const m = n === 1 ? 1 : thresholdM;
+      if (n > 1 && (m < 2 || m > n)) throw new Error(`Invalid threshold: require 2 <= M <= ${n}.`);
+
+      const dekBytes = crypto.getRandomValues(new Uint8Array(32));
+      const noncePrefix = crypto.getRandomValues(new Uint8Array(7));
+
+      let wrappedRecipients;
+      if (n === 1) {
+        wrappedRecipients = [await wrapSecret(dekBytes, pubKeys[0])];
+      } else {
+        const shares = splitSecret(dekBytes, m, n);
+        wrappedRecipients = [];
+        for (let i = 0; i < n; i++) wrappedRecipients.push(await wrapSecret(shares[i], pubKeys[i]));
+      }
+
+      const headerObj = {
+        version: PROTOCOL_VERSION,
+        suite: 'ML-KEM-768+X25519+AES-256-GCM',
+        chunkSize: CHUNK_SIZE,
+        threshold: { m, n },
+        noncePrefix: toB64(noncePrefix),
+        recipients: wrappedRecipients
+      };
+      const headerBytes = encUTF8(JSON.stringify(headerObj));
+      const prefix = new Uint8Array(9);
+      prefix.set(MAGIC, 0);
+      prefix[4] = FORMAT_VERSION;
+      new DataView(prefix.buffer).setUint32(5, headerBytes.length, false);
+
+      const fullHeader = concat(prefix, headerBytes);
+      const headerHash = new Uint8Array(await crypto.subtle.digest('SHA-256', fullHeader));
+      const aesKey = await crypto.subtle.importKey('raw', dekBytes, 'AES-GCM', false, ['encrypt']);
+
+      const parts = [fullHeader];
+      if (plainBytes.length === 0) {
+        const enc = new Uint8Array(await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv: buildNonce(noncePrefix, 0, true), additionalData: buildChunkAAD(headerHash, 0, true), tagLength: 128 },
+          aesKey, new Uint8Array(0)
+        ));
+        parts.push(enc);
+      } else {
+        let offset = 0, idx = 0;
+        while (offset < plainBytes.length) {
+          const end = Math.min(offset + CHUNK_SIZE, plainBytes.length);
+          const chunk = plainBytes.subarray(offset, end);
+          const isFinal = end >= plainBytes.length;
+          const enc = new Uint8Array(await crypto.subtle.encrypt(
+            { name: 'AES-GCM', iv: buildNonce(noncePrefix, idx, isFinal), additionalData: buildChunkAAD(headerHash, idx, isFinal), tagLength: 128 },
+            aesKey, chunk
+          ));
+          parts.push(enc);
+          offset = end; idx++;
+        }
+      }
+      return { sealedBytes: concat(...parts), chunks: parts.length - 1, headerObj };
+    }
+
+    function parsePQSLv2Header(bytes) {
+      if (bytes.length < 9 + AUTH_TAG_LEN) throw new Error('File too small to be a valid .pqseal archive.');
+      for (let i = 0; i < 4; i++) if (bytes[i] !== MAGIC[i]) throw new Error('Missing PQSL magic bytes.');
+      if (bytes[4] !== FORMAT_VERSION) throw new Error(`Unsupported binary version: ${bytes[4]}`);
+      const hdrLen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(5, false);
+      if (9 + hdrLen + AUTH_TAG_LEN > bytes.length) throw new Error('Corrupted header length.');
+      const fullHeader = bytes.subarray(0, 9 + hdrLen);
+      const headerObj = JSON.parse(decUTF8(bytes.subarray(9, 9 + hdrLen)));
+      return { fullHeader, headerObj, dataOffset: 9 + hdrLen };
+    }
+
+    async function unsealBytesPQSLv2(sealedBytes, unlockedPrivs) {
+      const { fullHeader, headerObj, dataOffset } = parsePQSLv2Header(sealedBytes);
+      const headerHash = new Uint8Array(await crypto.subtle.digest('SHA-256', fullHeader));
+      const { m, n } = headerObj.threshold;
+
+      let dekBytes;
+      if (n === 1) {
+        const k = unlockedPrivs[0];
+        const rec = headerObj.recipients.find((r) => r.id === k.id) || headerObj.recipients[0];
+        dekBytes = await unwrapSecret(rec, k);
+      } else {
+        if (unlockedPrivs.length < m) throw new Error(`Requires at least ${m} of ${n} custodians, got ${unlockedPrivs.length}.`);
+        const shares = [];
+        for (const k of unlockedPrivs.slice(0, m)) {
+          const rec = headerObj.recipients.find((r) => r.id === k.id);
+          if (!rec) throw new Error(`Custodian "${k.id}" is not authorized for this file.`);
+          shares.push(await unwrapSecret(rec, k));
+        }
+        dekBytes = combineShares(shares);
+      }
+
+      const noncePrefix = fromB64(headerObj.noncePrefix);
+      const encChunkSize = headerObj.chunkSize + AUTH_TAG_LEN;
+      const aesKey = await crypto.subtle.importKey('raw', dekBytes, 'AES-GCM', false, ['decrypt']);
+
+      const plainParts = [];
+      let offset = dataOffset, idx = 0;
+      while (offset < sealedBytes.length) {
+        const end = Math.min(offset + encChunkSize, sealedBytes.length);
+        const encChunk = sealedBytes.subarray(offset, end);
+        const isFinal = end >= sealedBytes.length;
+        const plain = new Uint8Array(await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: buildNonce(noncePrefix, idx, isFinal), additionalData: buildChunkAAD(headerHash, idx, isFinal), tagLength: 128 },
+          aesKey, encChunk
+        ));
+        plainParts.push(plain);
+        offset = end; idx++;
+      }
+      return { plainBytes: concat(...plainParts), chunks: idx, headerObj };
+    }
+
+    // --- UI State & Wiring ---
+    const $ = (id) => document.getElementById(id);
+    const custodians = new Map(); // id -> { id, publicKey?, privateKey?, passphraseHint? }
+    let currentPlainFile = null;  // { name, bytes }
+    let currentSealed = null;     // { name, bytes }
+    let decryptInput = null;      // { name, bytes, headerObj }
+    let recoveredOutput = null;   // { name, bytes }
+
+    function downloadBlob(bytes, filename, mime = 'application/octet-stream') {
+      const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+      const a = document.createElement('a');
+      a.href = url; a.download = filename; a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function renderCustodians() {
+      const list = $('custodianList');
+      const encBox = $('encRecipients');
+      const decBox = $('decCustodians');
+      list.innerHTML = ''; encBox.innerHTML = ''; decBox.innerHTML = '';
+
+      if (custodians.size === 0) {
+        list.innerHTML = '<div style="color:var(--muted);font-size:0.85rem;">No custodians loaded yet. Click "Quick Setup" or generate a keypair.</div>';
+        return;
+      }
+
+      for (const c of custodians.values()) {
+        const card = document.createElement('div');
+        card.className = 'custodian';
+        card.innerHTML = `
+          <div class="custodian-head">
+            <strong>${c.id}</strong>
+            <span>${c.publicKey ? '<span class="pill">PUB</span>' : ''}${c.privateKey ? '<span class="pill" style="color:var(--ok)">PRIV (scrypt)</span>' : ''}</span>
+          </div>
+          <div style="color:var(--muted);font-size:0.76rem;">ML-KEM-768 + X25519</div>
+          <div class="custodian-actions">
+            ${c.publicKey ? `<button class="secondary" data-dl-pub="${c.id}">Download .pub.json</button>` : ''}
+            ${c.privateKey ? `<button class="secondary" data-dl-priv="${c.id}">Download .priv.json</button>` : ''}
+            <button class="danger" data-del="${c.id}">Remove</button>
+          </div>`;
+        list.appendChild(card);
+
+        if (c.publicKey) {
+          const lbl = document.createElement('label');
+          lbl.className = 'check-item';
+          lbl.innerHTML = `<input type="checkbox" class="enc-rec-cb" value="${c.id}" checked /> ${c.id}`;
+          encBox.appendChild(lbl);
+        }
+        if (c.privateKey) {
+          const lbl = document.createElement('label');
+          lbl.className = 'check-item';
+          lbl.innerHTML = `<input type="checkbox" class="dec-rec-cb" value="${c.id}" /> ${c.id}`;
+          decBox.appendChild(lbl);
+        }
+      }
+
+      list.querySelectorAll('[data-dl-pub]').forEach((b) => b.onclick = () => {
+        const c = custodians.get(b.dataset.dlPub);
+        downloadBlob(encUTF8(JSON.stringify(c.publicKey, null, 2)), `${c.id}.pub.json`, 'application/json');
+      });
+      list.querySelectorAll('[data-dl-priv]').forEach((b) => b.onclick = () => {
+        const c = custodians.get(b.dataset.dlPriv);
+        downloadBlob(encUTF8(JSON.stringify(c.privateKey, null, 2)), `${c.id}.priv.json`, 'application/json');
+      });
+      list.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => {
+        custodians.delete(b.dataset.del); renderCustodians();
+      });
+    }
+
+    $('btnAddKey').onclick = async () => {
+      const id = $('newKeyId').value.trim();
+      const pass = $('newKeyPass').value;
+      if (!id || !pass) return ($('keyStatus').innerHTML = '<span class="err">Enter both Custodian ID and Passphrase.</span>');
+      $('keyStatus').innerHTML = '<span class="warn">Generating hybrid keypair & running scrypt KDF...</span>';
+      const t0 = performance.now();
+      const { publicKey, privateKey } = await generateHybridKeypair(id, pass);
+      custodians.set(id, { id, publicKey, privateKey, passphraseHint: pass });
+      renderCustodians();
+      $('keyStatus').innerHTML = `<span class="ok">[+] Generated "${id}" in ${(performance.now() - t0).toFixed(0)} ms.</span>`;
+    };
+
+    $('btnQuickDemo').onclick = async () => {
+      $('keyStatus').innerHTML = '<span class="warn">Generating 3 demo custodians (alice, bob, charlie)...</span>';
+      const t0 = performance.now();
+      for (const name of ['alice', 'bob', 'charlie']) {
+        const { publicKey, privateKey } = await generateHybridKeypair(name, 'DemoPass2026!');
+        custodians.set(name, { id: name, publicKey, privateKey, passphraseHint: 'DemoPass2026!' });
+      }
+      $('thresholdM').value = 2;
+      renderCustodians();
+      $('keyStatus').innerHTML = `<span class="ok">[+] Ready! 3 custodians created in ${(performance.now() - t0).toFixed(0)} ms (Passphrase: DemoPass2026!).</span>`;
+    };
+
+    $('btnImportKey').onclick = () => $('fileKeyImport').click();
+    $('fileKeyImport').onchange = async (e) => {
+      for (const f of e.target.files) {
+        try {
+          const obj = JSON.parse(await f.text());
+          const id = obj.id || f.name.split('.')[0];
+          const existing = custodians.get(id) || { id };
+          if (obj.kdf && obj.ciphertext) existing.privateKey = obj;
+          else if (obj.ml_kem768 && obj.x25519) existing.publicKey = obj;
+          custodians.set(id, existing);
+        } catch (err) {
+          $('keyStatus').innerHTML = `<span class="err">Failed to import ${f.name}: ${err.message}</span>`;
+        }
+      }
+      renderCustodians();
+      $('keyStatus').innerHTML = '<span class="ok">[+] Imported key file(s) successfully.</span>';
+      e.target.value = '';
+    };
+
+    // Drag & Drop helpers
+    function setupDrop(zoneId, inputId, onFile) {
+      const zone = $(zoneId), input = $(inputId);
+      zone.onclick = () => input.click();
+      zone.ondragover = (e) => { e.preventDefault(); zone.classList.add('dragover'); };
+      zone.ondragleave = () => zone.classList.remove('dragover');
+      zone.ondrop = async (e) => {
+        e.preventDefault(); zone.classList.remove('dragover');
+        if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]);
+      };
+      input.onchange = () => { if (input.files[0]) onFile(input.files[0]); input.value = ''; };
+    }
+
+    setupDrop('dropEnc', 'fileEncInput', async (file) => {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      currentPlainFile = { name: file.name, bytes };
+      $('dropEnc').querySelector('p').innerHTML = `<strong>Loaded:</strong> ${file.name} (${bytes.length.toLocaleString()} bytes)`;
+    });
+
+    $('btnSampleFile').onclick = () => {
+      const bytes = encUTF8('MASTER_DB_PASSWORD=QuantumSafe_Threshold_2026!\nAPI_SECRET=sk_live_pq_seal_v23\n');
+      currentPlainFile = { name: 'vault.env', bytes };
+      $('dropEnc').querySelector('p').innerHTML = `<strong>Loaded sample:</strong> vault.env (${bytes.length} bytes)`;
     };
 
     $('btnEncrypt').onclick = async () => {
       try {
+        if (!currentPlainFile) throw new Error('Drop a file or click "Load Sample .env File" first.');
+        const selectedIds = [...document.querySelectorAll('.enc-rec-cb:checked')].map((el) => el.value);
+        if (selectedIds.length === 0) throw new Error('Select at least 1 recipient.');
+        const pubKeys = selectedIds.map((id) => custodians.get(id).publicKey);
+        const m = Number($('thresholdM').value);
+
         const t0 = performance.now();
-        const recPub = JSON.parse($('pubKey').value);
-        const plainBytes = new TextEncoder().encode($('plaintext').value);
+        const { sealedBytes, chunks, headerObj } = await sealBytesPQSLv2(currentPlainFile.bytes, pubKeys, m);
+        currentSealed = { name: `${currentPlainFile.name}.pqseal`, bytes: sealedBytes };
 
-        const ephPriv = x25519.utils.randomPrivateKey();
-        const ephPub = x25519.getPublicKey(ephPriv);
-        const recXPubRaw = fromB64(recPub.x25519).slice(-32);
-        const classicalSecret = x25519.getSharedSecret(ephPriv, recXPubRaw);
-
-        const { cipherText: pqCipherText, sharedSecret: pqSecret } = ml_kem768.encapsulate(fromB64(recPub.ml_kem768));
-
-        const salt = crypto.getRandomValues(new Uint8Array(32));
-        const aesKey = await deriveAesKey(concat(classicalSecret, pqSecret), salt, 'encrypt');
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: AAD, tagLength: 128 }, aesKey, plainBytes));
-
-        const envelope = {
-          version: PROTOCOL_VERSION,
-          suite: 'ML-KEM-768+X25519+AES-256-GCM',
-          ephemeralX25519Pub: toB64(concat(SPKI_PREFIX, ephPub)),
-          pqCipherText: toB64(pqCipherText),
-          salt: toB64(salt),
-          iv: toB64(iv),
-          authTag: toB64(enc.slice(-16)),
-          ciphertext: toB64(enc.slice(0, -16))
-        };
-
-        $('envelope').value = JSON.stringify(envelope, null, 2);
-        $('encStatus').innerHTML = `<span class="ok">[+] Encrypted in ${(performance.now() - t0).toFixed(2)} ms.</span>`;
-      } catch (e) {
-        $('encStatus').innerHTML = `<span class="err">[!] Error: ${e.message}</span>`;
+        $('btnDownloadSealed').disabled = false;
+        $('btnSendToDecrypt').disabled = false;
+        $('btnTamper').disabled = false;
+        $('encStatus').innerHTML = `<span class="ok">[+] Sealed ${currentPlainFile.name} -> ${currentSealed.name} (${sealedBytes.length.toLocaleString()} bytes, ${chunks} chunk(s), ${headerObj.threshold.m}-of-${headerObj.threshold.n}) in ${(performance.now() - t0).toFixed(2)} ms.</span>`;
+      } catch (err) {
+        $('encStatus').innerHTML = `<span class="err">[!] ${err.message}</span>`;
       }
     };
+
+    $('btnDownloadSealed').onclick = () => downloadBlob(currentSealed.bytes, currentSealed.name);
+
+    function loadIntoDecryptor(name, bytes) {
+      try {
+        const { headerObj } = parsePQSLv2Header(bytes);
+        decryptInput = { name, bytes, headerObj };
+        $('dropDec').querySelector('p').innerHTML = `<strong>Loaded archive:</strong> ${name} (${bytes.length.toLocaleString()} bytes)`;
+        const insp = $('headerInspector');
+        insp.style.display = 'block';
+        insp.innerHTML =
+          `<strong>PQSL v2 Header Inspector</strong><br>` +
+          `Suite: ${headerObj.suite} | Chunk Size: ${headerObj.chunkSize} B<br>` +
+          `Threshold Policy: <strong>${headerObj.threshold.m} of ${headerObj.threshold.n}</strong> custodians required<br>` +
+          `Authorized Custodians: ${headerObj.recipients.map((r) => `<span class="pill">${r.id}</span>`).join(' ')}`;
+        $('decStatus').innerHTML = '';
+      } catch (err) {
+        $('decStatus').innerHTML = `<span class="err">[!] ${err.message}</span>`;
+      }
+    }
+
+    $('btnSendToDecrypt').onclick = () => loadIntoDecryptor(currentSealed.name, new Uint8Array(currentSealed.bytes));
 
     $('btnTamper').onclick = () => {
-      try {
-        const env = JSON.parse($('envelope').value);
-        const first = env.ciphertext[0] === 'A' ? 'B' : 'A';
-        env.ciphertext = first + env.ciphertext.slice(1);
-        $('envelope').value = JSON.stringify(env, null, 2);
-        $('encStatus').innerHTML = `<span class="err">[!] Tampered with ciphertext! Try decrypting now to verify AEAD protection.</span>`;
-      } catch (e) {
-        $('encStatus').innerHTML = `<span class="err">[!] Encrypt something first before tampering.</span>`;
-      }
+      if (!currentSealed) return;
+      currentSealed.bytes[currentSealed.bytes.length - 1] ^= 0xff;
+      loadIntoDecryptor(currentSealed.name, new Uint8Array(currentSealed.bytes));
+      $('encStatus').innerHTML = '<span class="err">[!] Flipped 1 byte in ciphertext! Click "Unseal & Authenticate" below to verify AEAD tamper detection.</span>';
     };
+
+    setupDrop('dropDec', 'fileDecInput', async (file) => {
+      loadIntoDecryptor(file.name, new Uint8Array(await file.arrayBuffer()));
+    });
 
     $('btnDecrypt').onclick = async () => {
       try {
+        if (!decryptInput) throw new Error('Load a .pqseal file first.');
+        const selectedIds = [...document.querySelectorAll('.dec-rec-cb:checked')].map((el) => el.value);
+        if (selectedIds.length === 0) throw new Error('Select at least M custodians to cooperate.');
+        const fallbackPass = $('decPassphrase').value;
+
+        $('decStatus').innerHTML = '<span class="warn">Unlocking scrypt private keys & reconstructing secret...</span>';
         const t0 = performance.now();
-        const env = JSON.parse($('envelope').value);
-        const recPriv = JSON.parse($('privKey').value);
-        if (env.version !== PROTOCOL_VERSION) throw new Error('Unsupported protocol version');
+        const unlocked = [];
+        for (const id of selectedIds) {
+          const c = custodians.get(id);
+          unlocked.push(await unlockPrivateKey(c.privateKey, fallbackPass || c.passphraseHint));
+        }
 
-        const classicalSecret = x25519.getSharedSecret(
-          fromB64(recPriv.x25519).slice(-32),
-          fromB64(env.ephemeralX25519Pub).slice(-32)
-        );
-        const pqSecret = ml_kem768.decapsulate(fromB64(env.pqCipherText), fromB64(recPriv.ml_kem768));
+        const { plainBytes, chunks, headerObj } = await unsealBytesPQSLv2(decryptInput.bytes, unlocked);
+        const outName = decryptInput.name.endsWith('.pqseal') ? decryptInput.name.slice(0, -7) : `${decryptInput.name}.restored`;
+        recoveredOutput = { name: outName, bytes: plainBytes };
+        $('btnDownloadPlain').disabled = false;
 
-        const aesKey = await deriveAesKey(concat(classicalSecret, pqSecret), fromB64(env.salt), 'decrypt');
-        const combined = concat(fromB64(env.ciphertext), fromB64(env.authTag));
-        const plainBuf = await crypto.subtle.decrypt(
-          { name: 'AES-GCM', iv: fromB64(env.iv), additionalData: AAD, tagLength: 128 },
-          aesKey,
-          combined
-        );
-
-        $('decrypted').value = new TextDecoder().decode(plainBuf);
-        $('decStatus').innerHTML = `<span class="ok">[+] Decrypted & authenticated in ${(performance.now() - t0).toFixed(2)} ms.</span>`;
-      } catch (e) {
-        $('decrypted').value = '';
-        $('decStatus').innerHTML = `<span class="err">[!] Authentication Failed: Invalid key or tampered ciphertext!</span>`;
+        const preview = plainBytes.length < 400 ? `<br><code style="color:var(--muted)">Preview: ${decUTF8(plainBytes).replace(/</g, '&lt;')}</code>` : '';
+        $('decStatus').innerHTML = `<span class="ok">[+] Unsealed & authenticated (${plainBytes.length.toLocaleString()} bytes, ${chunks} chunk(s), ${headerObj.threshold.m}-of-${headerObj.threshold.n}) in ${(performance.now() - t0).toFixed(0)} ms.</span>${preview}`;
+      } catch (err) {
+        $('btnDownloadPlain').disabled = true;
+        $('decStatus').innerHTML = `<span class="err">[!] Authentication / Recovery Failed: ${err.message}</span>`;
       }
     };
+
+    $('btnDownloadPlain').onclick = () => downloadBlob(recoveredOutput.bytes, recoveredOutput.name);
+
+    renderCustodians();
   </script>
 </body>
 </html>

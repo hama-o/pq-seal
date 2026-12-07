@@ -3,7 +3,7 @@
 [![Security Tests](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml/badge.svg)](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Live Browser Demo (v1 Client-Side):** [Try pq-seal online](https://hama-o.github.io/pq-seal/) | **Protocol Specification:** [SPEC.md](SPEC.md) | **Security Policy:** [SECURITY.md](SECURITY.md)
+> **Live Browser Demo (v2.3 Client-Side — M-of-N & Drag-and-Drop):** [Try pq-seal online](https://hama-o.github.io/pq-seal/) | **Protocol Specification:** [SPEC.md](SPEC.md) | **Security Policy:** [SECURITY.md](SECURITY.md)
 
 A **Post-Quantum Hybrid Streaming File Encryptor** combining classical elliptic-curve cryptography (**X25519**) with NIST-standardized post-quantum cryptography (**ML-KEM-768 / FIPS 203**) and chunked **AES-256-GCM**.
 
@@ -17,7 +17,7 @@ A **Post-Quantum Hybrid Streaming File Encryptor** combining classical elliptic-
 - [x] **v2.0.0:** Passphrase-protected private keys (`scrypt`) & binary streaming format (`SPEC.md`).
 - [x] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir's Secret Sharing over $GF(2^8)$).
 - [x] **v2.2.0:** Hybrid Digital Signatures (`ML-DSA-65` + `Ed25519`).
-- [ ] **v2.3.0:** Updated client-side Web UI for M-of-N management and file drag-and-drop.
+- [x] **v2.3.0:** Updated client-side Web UI for M-of-N management and file drag-and-drop.
 
 ## Quick Start
 ```bash
