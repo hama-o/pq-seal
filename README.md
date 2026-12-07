@@ -16,7 +16,7 @@ A **Post-Quantum Hybrid Streaming File Encryptor** combining classical elliptic-
 ## Roadmap
 - [x] **v2.0.0:** Passphrase-protected private keys (`scrypt`) & binary streaming format (`SPEC.md`).
 - [x] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir's Secret Sharing over $GF(2^8)$).
-- [ ] **v2.2.0:** Hybrid Digital Signatures (`ML-DSA-65` + `Ed25519`).
+- [x] **v2.2.0:** Hybrid Digital Signatures (`ML-DSA-65` + `Ed25519`).
 - [ ] **v2.3.0:** Updated client-side Web UI for M-of-N management and file drag-and-drop.
 
 ## Quick Start

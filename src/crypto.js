@@ -18,3 +18,11 @@ export {
   splitSecret,
   combineShares,
 } from './shamir.js';
+
+export {
+  generateSigningKeypair,
+  unlockSigningKey,
+  hashFileStream,
+  signFileStream,
+  verifyFileStream,
+} from './signatures.js';

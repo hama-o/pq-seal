@@ -6,24 +6,24 @@ import {
   unlockPrivateKey,
   encryptFileStream,
   decryptFileStream,
+  generateSigningKeypair,
+  unlockSigningKey,
+  signFileStream,
+  verifyFileStream,
 } from './crypto.js';
 
 function showHelp() {
   console.log(`
-pq-seal v2.1 — Post-Quantum Threshold Secret Sealing (ML-KEM-768 + X25519 + Shamir GF(2^8))
+pq-seal v2.2 — Post-Quantum Threshold Sealing & Hybrid Signatures
+  KEM: ML-KEM-768 + X25519 | Threshold: Shamir GF(2^8) | Signatures: ML-DSA-65 + Ed25519
 
 Usage:
   node src/cli.js keygen <prefix> [--id <name>] [--passphrase <pass>]
-  node src/cli.js encrypt <file> <pubKey1[,pubKey2,...]> <out.pqseal> [--threshold <M>]
-  node src/cli.js decrypt <file.pqseal> <privKey1[,privKey2,...]> <out> [--passphrase <p1[,p2,...]>]
-
-Examples:
-  # Single recipient (1-of-1)
-  node src/cli.js encrypt secret.env alice.pub.json secret.env.pqseal
-
-  # M-of-N Threshold Sealing (e.g., 2-of-3 custodians required to recover)
-  node src/cli.js encrypt vault.db alice.pub.json,bob.pub.json,charlie.pub.json vault.pqseal --threshold 2
-  node src/cli.js decrypt vault.pqseal alice.priv.json,charlie.priv.json vault.restored.db
+  node src/cli.js keygen-sign <prefix> [--id <name>] [--passphrase <pass>]
+  node src/cli.js encrypt <file> <pubKey1[,pubKey2,...]> <out.pqseal> [--threshold <M>] [--sign <signPriv> --sign-passphrase <pass>]
+  node src/cli.js decrypt <file.pqseal> <privKey1[,privKey2,...]> <out> [--passphrase <p1[,p2,...]>] [--verify <signPub> --sig <file.pqsig>]
+  node src/cli.js sign <file> <signPrivKey> [out.pqsig] [--passphrase <pass>]
+  node src/cli.js verify <file> <sig.pqsig> <signPubKey>
 `);
 }
 
@@ -51,8 +51,8 @@ function askPassphrase(promptText) {
   });
 }
 
-async function resolveSinglePassphrase(flags, promptText) {
-  if (flags.passphrase) return flags.passphrase;
+async function resolveSinglePassphrase(flagValue, promptText) {
+  if (flagValue) return flagValue;
   if (process.env.PQ_SEAL_PASSPHRASE) return process.env.PQ_SEAL_PASSPHRASE;
   return askPassphrase(promptText);
 }
@@ -65,11 +65,19 @@ async function main() {
     if (command === 'keygen') {
       const prefix = positional[0] || 'identity';
       const id = flags.id || prefix;
-      const passphrase = await resolveSinglePassphrase(flags, `Enter passphrase to protect key "${id}": `);
+      const passphrase = await resolveSinglePassphrase(flags.passphrase, `Enter passphrase to protect key "${id}": `);
       const { publicKey, privateKey } = generateHybridKeypair(id, passphrase);
       fs.writeFileSync(`${prefix}.pub.json`, JSON.stringify(publicKey, null, 2));
       fs.writeFileSync(`${prefix}.priv.json`, JSON.stringify(privateKey, null, 2), { mode: 0o600 });
-      console.log(`[+] Generated v2 hybrid keypair (id="${id}"): ${prefix}.pub.json & ${prefix}.priv.json`);
+      console.log(`[+] Generated hybrid KEM keypair (id="${id}"): ${prefix}.pub.json & ${prefix}.priv.json`);
+    } else if (command === 'keygen-sign') {
+      const prefix = positional[0] || 'signer';
+      const id = flags.id || prefix;
+      const passphrase = await resolveSinglePassphrase(flags.passphrase, `Enter passphrase to protect signing key "${id}": `);
+      const { publicKey, privateKey } = generateSigningKeypair(id, passphrase);
+      fs.writeFileSync(`${prefix}.sign.pub.json`, JSON.stringify(publicKey, null, 2));
+      fs.writeFileSync(`${prefix}.sign.priv.json`, JSON.stringify(privateKey, null, 2), { mode: 0o600 });
+      console.log(`[+] Generated hybrid signing keypair (ML-DSA-65 + Ed25519, id="${id}"): ${prefix}.sign.pub.json & ${prefix}.sign.priv.json`);
     } else if (command === 'encrypt') {
       const [inputFile, pubKeysArg, outputFile] = positional;
       if (!inputFile || !pubKeysArg || !outputFile) {
@@ -86,12 +94,35 @@ async function main() {
         `[+] Sealed ${inputFile} (${res.bytesEncrypted} bytes, ${res.chunks} chunks) ` +
         `with ${res.threshold.m}-of-${res.threshold.n} threshold [${ids}] -> ${outputFile}`
       );
+
+      if (flags.sign) {
+        const encSignPriv = JSON.parse(fs.readFileSync(flags.sign, 'utf8'));
+        const signPass = await resolveSinglePassphrase(flags['sign-passphrase'], `Enter passphrase for signing key "${encSignPriv.id}": `);
+        const unlockedSign = unlockSigningKey(encSignPriv, signPass);
+        const sigEnvelope = await signFileStream(outputFile, unlockedSign);
+        const sigOut = `${outputFile}.pqsig`;
+        fs.writeFileSync(sigOut, JSON.stringify(sigEnvelope, null, 2));
+        console.log(`[+] Signed ${outputFile} (ML-DSA-65 + Ed25519) -> ${sigOut}`);
+      }
     } else if (command === 'decrypt') {
       const [inputFile, privKeysArg, outputFile] = positional;
       if (!inputFile || !privKeysArg || !outputFile) {
         showHelp();
         process.exit(1);
       }
+
+      // Optional Verify-then-Decrypt
+      if (flags.verify) {
+        const sigPath = flags.sig || `${inputFile}.pqsig`;
+        const sigEnvelope = JSON.parse(fs.readFileSync(sigPath, 'utf8'));
+        const signPub = JSON.parse(fs.readFileSync(flags.verify, 'utf8'));
+        const vRes = await verifyFileStream(inputFile, sigEnvelope, signPub);
+        if (!vRes.valid) {
+          throw new Error(`Signature verification failed before decryption: ${vRes.reason}`);
+        }
+        console.log(`[+] Verified hybrid signature (ML-DSA-65 + Ed25519) from "${vRes.signerId}"`);
+      }
+
       const privKeyPaths = privKeysArg.split(',').map((s) => s.trim()).filter(Boolean);
       const encryptedPrivs = privKeyPaths.map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
 
@@ -114,6 +145,33 @@ async function main() {
         `[+] Decrypted & verified ${inputFile} (${res.bytesDecrypted} bytes, ${res.chunks} chunks, ` +
         `${res.threshold.m}-of-${res.threshold.n} recovered) -> ${outputFile}`
       );
+    } else if (command === 'sign') {
+      const [inputFile, signPrivFile, outSigFile] = positional;
+      if (!inputFile || !signPrivFile) {
+        showHelp();
+        process.exit(1);
+      }
+      const encSignPriv = JSON.parse(fs.readFileSync(signPrivFile, 'utf8'));
+      const pass = await resolveSinglePassphrase(flags.passphrase, `Enter passphrase for signing key "${encSignPriv.id}": `);
+      const unlockedSign = unlockSigningKey(encSignPriv, pass);
+      const sigEnvelope = await signFileStream(inputFile, unlockedSign);
+      const outPath = outSigFile || `${inputFile}.pqsig`;
+      fs.writeFileSync(outPath, JSON.stringify(sigEnvelope, null, 2));
+      console.log(`[+] Signed ${inputFile} (ML-DSA-65 + Ed25519, id="${unlockedSign.id}") -> ${outPath}`);
+    } else if (command === 'verify') {
+      const [inputFile, sigFile, signPubFile] = positional;
+      if (!inputFile || !sigFile || !signPubFile) {
+        showHelp();
+        process.exit(1);
+      }
+      const sigEnvelope = JSON.parse(fs.readFileSync(sigFile, 'utf8'));
+      const signPub = JSON.parse(fs.readFileSync(signPubFile, 'utf8'));
+      const res = await verifyFileStream(inputFile, sigEnvelope, signPub);
+      if (!res.valid) {
+        console.error(`[!] INVALID SIGNATURE: ${res.reason}`);
+        process.exit(1);
+      }
+      console.log(`[+] VALID hybrid signature (ML-DSA-65 + Ed25519) by "${res.signerId}" (SHA-256: ${res.fileSha256})`);
     } else {
       showHelp();
     }
