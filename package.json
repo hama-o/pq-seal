@@ -1,6 +1,6 @@
 {
   "name": "pq-seal",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Post-Quantum Hybrid File Encryptor (ML-KEM-768 + X25519 + AES-256-GCM)",
   "type": "module",
   "main": "src/crypto.js",

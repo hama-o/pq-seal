@@ -1,49 +1,54 @@
 # pq-seal
+
 [![Security Tests](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml/badge.svg)](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Live Browser Demo (100% Client-Side):** [Try pq-seal online](https://hama-o.github.io/pq-seal/)
-A lightweight **Post-Quantum Hybrid File Encryptor** combining classical elliptic-curve cryptography (**X25519**) with NIST-standardized post-quantum cryptography (**ML-KEM-768 / FIPS 203**) and **AES-256-GCM**.
+> **Live Browser Demo (v1 Client-Side):** [Try pq-seal online](https://hama-o.github.io/pq-seal/) | **Protocol Specification:** [SPEC.md](SPEC.md) | **Security Policy:** [SECURITY.md](SECURITY.md)
 
-## Why pq-seal?
-Adversaries can harvest encrypted `.env` files, secrets, and database backups today and decrypt them once cryptographically relevant quantum computers arrive (*Harvest Now, Decrypt Later*). `pq-seal` mitigates this using a hybrid KEM design: an attacker must break **both** X25519 and ML-KEM-768 to recover the plaintext.
+A **Post-Quantum Hybrid Streaming File Encryptor** combining classical elliptic-curve cryptography (**X25519**) with NIST-standardized post-quantum cryptography (**ML-KEM-768 / FIPS 203**) and chunked **AES-256-GCM**.
 
-## Cryptographic Architecture
-- **Classical Key Exchange:** X25519 (Ephemeral-Static ECDH)
-- **Post-Quantum KEM:** ML-KEM-768 (NIST FIPS 203)
-- **Key Derivation:** HKDF-SHA256 combining both shared secrets with a 256-bit random salt
-- **Authenticated Encryption:** AES-256-GCM with Additional Authenticated Data (AAD) for tamper and downgrade protection
+## Key Features (v2.0.0)
+- **Hybrid Post-Quantum KEM:** Combines `X25519` + `ML-KEM-768` via `HKDF-SHA256` (both must be broken to compromise data).
+- **Binary Streaming Format (`PQSL v2`):** Encrypts multi-gigabyte files in 64 KB chunks with constant memory usage and protection against header tampering, chunk reordering, and truncation attacks.
+- **Encrypted Keys at Rest:** Private keys (`*.priv.json`) are encrypted using `scrypt` (`N=32768, r=8, p=1`) + `AES-256-GCM`.
+- **Zero-Trust Security Tests:** Automated test suite verifying tamper detection, truncation rejection, reordering rejection, and passphrase protection.
 
-## Benchmark (vs. RSA-4096)
-Measured on a **100 KB payload**:
-
-| Operation | pq-seal (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |
-| :--- | :--- | :--- |
-| **Key Generation** | 2.85 ms | 2623.05 ms |
-| **Encrypt (100 KB)** | 3.49 ms | 0.42 ms |
-| **Decrypt (100 KB)** | 6.17 ms | 11.18 ms |
-| **Quantum Resistant?** | Yes (NIST FIPS 203) | No (Vulnerable to Shor's Algorithm) |
+## Roadmap
+- [x] **v2.0.0:** Passphrase-protected private keys (`scrypt`) & binary streaming format (`SPEC.md`).
+- [ ] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir's Secret Sharing over $GF(2^8)$).
+- [ ] **v2.2.0:** Hybrid Digital Signatures (`ML-DSA-65` + `Ed25519`).
+- [ ] **v2.3.0:** Updated client-side Web UI for M-of-N management and file drag-and-drop.
 
 ## Quick Start
 ```bash
-git clone https://github.com/hama-o/pq-seal.git
+git clone [https://github.com/hama-o/pq-seal.git](https://github.com/hama-o/pq-seal.git)
 cd pq-seal
 npm install
 npm test
 npm run benchmark
 ```
 
-## CLI Usage
+## CLI Usage (v2)
 ```bash
-# 1. Generate a hybrid keypair
-node src/cli.js keygen mykey
+# 1. Generate a passphrase-protected hybrid keypair
+node src/cli.js keygen alice --passphrase "MyStrongPass2026!"
 
-# 2. Encrypt a file
-node src/cli.js encrypt secret.env mykey.pub.json secret.env.pqseal
+# 2. Encrypt any file (streaming binary format)
+node src/cli.js encrypt secret.env alice.pub.json secret.env.pqseal
 
-# 3. Decrypt and verify integrity
-node src/cli.js decrypt secret.env.pqseal mykey.priv.json recovered.env
+# 3. Decrypt and authenticate
+node src/cli.js decrypt secret.env.pqseal alice.priv.json recovered.env --passphrase "MyStrongPass2026!"
 ```
 
+## Benchmark (vs. RSA-4096)
+Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
+
+| Operation | pq-seal v2 (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |
+| :--- | :--- | :--- |
+| **Key Generation** | 178.46 ms *(incl. scrypt)* | 1836.89 ms *(unencrypted)* |
+| **Encrypt (1 MB)** | 16.89 ms *(streaming)* | 1.87 ms *(in-memory)* |
+| **Decrypt (1 MB)** | 17.36 ms *(streaming)* | 12.24 ms *(in-memory)* |
+| **Quantum Resistant?** | Yes (NIST FIPS 203) | No (Vulnerable to Shor's Algorithm) |
+
 ## Security Model & Disclaimer
-Built on audited cryptographic primitives (`node:crypto` and `@noble/post-quantum`). Private keys (`*.priv.json`) should be stored offline and never committed to version control.
+Built on audited primitives (`node:crypto` and `@noble/post-quantum`). See [SPEC.md](SPEC.md) for the formal protocol design and [SECURITY.md](SECURITY.md) for threat model and audit status.

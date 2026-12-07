@@ -1,14 +1,20 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { generateHybridKeypair, encryptBuffer, decryptBuffer } from '../src/crypto.js';
+import {
+  generateHybridKeypair,
+  unlockPrivateKey,
+  encryptFileStream,
+  decryptFileStream,
+} from '../src/crypto.js';
 
-const PAYLOAD = crypto.randomBytes(100 * 1024); // 100 KB payload
-
-function measure(fn, iterations) {
+async function measureAsync(fn, iterations) {
   const start = performance.now();
   let lastResult;
   for (let i = 0; i < iterations; i++) {
-    lastResult = fn();
+    lastResult = await fn();
   }
   return { avgMs: (performance.now() - start) / iterations, lastResult };
 }
@@ -35,20 +41,40 @@ function rsaDecrypt(pkg, privateKey) {
   return Buffer.concat([decipher.update(pkg.ciphertext), decipher.final()]);
 }
 
-console.log('Running Benchmark: pq-seal vs RSA-4096 (100 KB payload)...\n');
+async function runBenchmark() {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pq-seal-bench-'));
+  try {
+    const payload = crypto.randomBytes(1024 * 1024); // 1 MB payload
+    const inPath = path.join(tmpDir, 'input.bin');
+    const encPath = path.join(tmpDir, 'output.pqseal');
+    const decPath = path.join(tmpDir, 'restored.bin');
+    await fs.writeFile(inPath, payload);
 
-const pqKeygen = measure(() => generateHybridKeypair(), 50);
-const rsaKeygen = measure(() => crypto.generateKeyPairSync('rsa', { modulusLength: 4096 }), 3);
+    console.log('Running Benchmark: pq-seal v2 (Streaming) vs RSA-4096 (1 MB payload)...\n');
 
-const pqEnc = measure(() => encryptBuffer(PAYLOAD, pqKeygen.lastResult.publicKey), 50);
-const rsaEnc = measure(() => rsaEncrypt(PAYLOAD, rsaKeygen.lastResult.publicKey), 50);
+    const pqKeygen = await measureAsync(() => generateHybridKeypair('bench', 'BenchmarkPass2026!'), 5);
+    const rsaKeygen = await measureAsync(
+      () => crypto.generateKeyPairSync('rsa', { modulusLength: 4096 }),
+      3
+    );
 
-const pqDec = measure(() => decryptBuffer(pqEnc.lastResult, pqKeygen.lastResult.privateKey), 50);
-const rsaDec = measure(() => rsaDecrypt(rsaEnc.lastResult, rsaKeygen.lastResult.privateKey), 50);
+    const unlockedPriv = unlockPrivateKey(pqKeygen.lastResult.privateKey, 'BenchmarkPass2026!');
 
-console.log('| Operation | pq-seal (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |');
-console.log('| :--- | :--- | :--- |');
-console.log(`| **Key Generation** | ${pqKeygen.avgMs.toFixed(2)} ms | ${rsaKeygen.avgMs.toFixed(2)} ms |`);
-console.log(`| **Encrypt (100 KB)** | ${pqEnc.avgMs.toFixed(2)} ms | ${rsaEnc.avgMs.toFixed(2)} ms |`);
-console.log(`| **Decrypt (100 KB)** | ${pqDec.avgMs.toFixed(2)} ms | ${rsaDec.avgMs.toFixed(2)} ms |`);
-console.log("| **Quantum Resistant?** | Yes (NIST FIPS 203) | No (Vulnerable to Shor's Algorithm) |");
+    const pqEnc = await measureAsync(() => encryptFileStream(inPath, encPath, pqKeygen.lastResult.publicKey), 15);
+    const rsaEnc = await measureAsync(() => rsaEncrypt(payload, rsaKeygen.lastResult.publicKey), 15);
+
+    const pqDec = await measureAsync(() => decryptFileStream(encPath, decPath, unlockedPriv), 15);
+    const rsaDec = await measureAsync(() => rsaDecrypt(rsaEnc.lastResult, rsaKeygen.lastResult.privateKey), 15);
+
+    console.log('| Operation | pq-seal v2 (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |');
+    console.log('| :--- | :--- | :--- |');
+    console.log(`| **Key Generation** | ${pqKeygen.avgMs.toFixed(2)} ms *(incl. scrypt)* \vert{} ${rsaKeygen.avgMs.toFixed(2)} ms *(unencrypted)* |`);
+    console.log(`| **Encrypt (1 MB)** | ${pqEnc.avgMs.toFixed(2)} ms *(streaming)* \vert{}${rsaEnc.avgMs.toFixed(2)} ms *(in-memory)* |`);
+    console.log(`| **Decrypt (1 MB)** | ${pqDec.avgMs.toFixed(2)} ms *(streaming)* \vert{}${rsaDec.avgMs.toFixed(2)} ms *(in-memory)* |`);
+    console.log("| **Quantum Resistant?** | Yes (NIST FIPS 203) | No (Vulnerable to Shor's Algorithm) |");
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
+runBenchmark();
