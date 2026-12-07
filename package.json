@@ -1,7 +1,7 @@
 {
   "name": "pq-seal",
   "version": "3.2.0",
-  "description": "Post-Quantum Threshold Secret Sealing & Streaming File Encryptor (ML-KEM-768 + X25519 + Shamir GF(2^8))",
+  "description": "Post-Quantum Threshold Secret Sealing & Hybrid File Encryptor (ML-KEM-768 + X25519 + Shamir M-of-N + ML-DSA-65 + .env)",
   "type": "module",
   "main": "src/crypto.js",
   "exports": {
@@ -10,23 +10,48 @@
   "bin": {
     "pq-seal": "./src/cli.js"
   },
-"scripts": {
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE",
+    "SPEC.md",
+    "SECURITY.md",
+    "AUDIT.md"
+  ],
+  "engines": {
+    "node": ">=18.12.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hama-o/pq-seal.git"
+  },
+  "homepage": "https://hama-o.github.io/pq-seal/",
+  "bugs": {
+    "url": "https://github.com/hama-o/pq-seal/issues"
+  },
+  "scripts": {
     "test": "node tests/security.test.js && node tests/vectors.test.js && node tests/fuzz.test.js && node tests/env.test.js",
     "test:security": "node tests/security.test.js",
     "test:vectors": "node tests/vectors.test.js",
     "test:fuzz": "node tests/fuzz.test.js",
     "test:env": "node tests/env.test.js",
-    "benchmark": "node tests/benchmark.js"
+    "benchmark": "node tests/benchmark.js",
+    "prepublishOnly": "npm test"
   },
   "keywords": [
     "post-quantum",
+    "pqc",
     "cryptography",
     "ml-kem",
     "ml-dsa",
     "kyber",
+    "dilithium",
     "x25519",
     "aes-gcm",
     "shamir-secret-sharing",
+    "threshold",
+    "dotenv",
+    "secrets",
     "security"
   ],
   "license": "MIT",

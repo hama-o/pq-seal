@@ -72,7 +72,42 @@ node src/cli.js encrypt vault.env alice.pub.json,bob.pub.json,charlie.pub.json v
 # Verify signature BEFORE decrypting
 node src/cli.js decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase "AlicePass2026!,CharliePass2026!" --verify officer.sign.pub.json
 ```
+## Installation (npm)
+```bash
+# Run directly without cloning
+npx pq-seal --help
 
+# Or install globally / as a project dependency
+npm install -g pq-seal
+npm install pq-seal
+```
+
+### 3. Git-Diff-Friendly `.env` Value Encryption (v3.2.0)
+```bash
+# Encrypt only .env values (variable names & comments stay readable; protected against key-swapping)
+pq-seal seal-env .env alice.pub.json,bob.pub.json,charlie.pub.json .env.pqseal --threshold 2
+
+# Decrypt back to plaintext .env using any 2 custodians
+pq-seal unseal-env .env.pqseal alice.priv.json,charlie.priv.json .env.restored --passphrase "AlicePass2026!,CharliePass2026!"
+```
+
+## Programmatic API (Node.js ESM)
+```javascript
+import {
+  generateHybridKeypair,
+  unlockPrivateKey,
+  sealEnvContent,
+  unsealEnvContent,
+} from 'pq-seal';
+
+const alice = generateHybridKeypair('alice', 'StrongPass2026!');
+const { sealedContent } = sealEnvContent('API_KEY=sk_live_123', alice.publicKey);
+
+// Decrypt in memory without writing plaintext secrets to disk
+const unlocked = unlockPrivateKey(alice.privateKey, 'StrongPass2026!');
+const { plaintextContent } = unsealEnvContent(sealedContent, unlocked);
+console.log(plaintextContent);
+```
 ## Benchmark (vs. RSA-4096)
 Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
 
