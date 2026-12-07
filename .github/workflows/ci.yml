@@ -31,7 +31,7 @@ jobs:
       - run: npm ci
       - name: Generate test key & sample .env
         run: |
-          npx --yes --package="@hama-o/pq-seal@3.3.0" pq-seal keygen ci-test --passphrase "CiTestPass2026!"
+          node src/cli.js keygen ci-test --passphrase "CiTestPass2026!"
           printf "DB_URL=postgres://secret\nAPI_KEY=pq_live_123\n" > sample.env
       - name: Seal .env using pq-seal Action
         uses: ./

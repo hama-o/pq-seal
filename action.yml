@@ -90,4 +90,9 @@ runs:
           ARGS+=("--sig" "$PQ_SIG_FILE")
         fi
 
-        npx --yes --package="@hama-o/pq-seal@${PQ_PKG_VERSION}" pq-seal "${ARGS[@]}"
+        CLI_DIR="${RUNNER_TEMP:-/tmp}/pq-seal-cli-${PQ_PKG_VERSION}"
+        CLI_BIN="${CLI_DIR}/node_modules/.bin/pq-seal"
+        if [ ! -x "$CLI_BIN" ]; then
+          npm install --no-audit --no-fund --prefix "$CLI_DIR" "@hama-o/pq-seal@${PQ_PKG_VERSION}"
+        fi
+        "$CLI_BIN" "${ARGS[@]}"
