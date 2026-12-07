@@ -20,3 +20,31 @@ jobs:
           node-version: ${{ matrix.node-version }}
       - run: npm ci
       - run: npm test
+ test-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Generate test key & sample .env
+        run: |
+          npx --yes @hama-o/pq-seal@3.3.0 keygen ci-test --passphrase "CiTestPass2026!"
+          printf "DB_URL=postgres://secret\nAPI_KEY=pq_live_123\n" > sample.env
+      - name: Seal .env using pq-seal Action
+        uses: ./
+        with:
+          command: seal-env
+          input: sample.env
+          keys: ci-test.pub.json
+          output: sample.env.pqseal
+      - name: Unseal .env using pq-seal Action
+        uses: ./
+        with:
+          command: unseal-env
+          input: sample.env.pqseal
+          keys: ci-test.priv.json
+          output: sample.restored.env
+          passphrase: "CiTestPass2026!"
+      - name: Verify round-trip
+        run: diff -u sample.env sample.restored.env     

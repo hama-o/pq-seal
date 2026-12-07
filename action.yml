@@ -1,0 +1,93 @@
+name: 'pq-seal — Post-Quantum Secret Sealing'
+description: 'Post-Quantum threshold file encryption, git-diff-friendly .env sealing, key rotation & hybrid signatures in CI/CD.'
+author: 'hama-o'
+branding:
+  icon: 'lock'
+  color: 'blue'
+
+inputs:
+  command:
+    description: 'pq-seal command: encrypt, decrypt, seal-env, unseal-env, sign, verify'
+    required: true
+  input:
+    description: 'Path to the input file'
+    required: true
+  keys:
+    description: 'Comma-separated path(s) to public or private key file(s)'
+    required: true
+  output:
+    description: 'Path to the output file (optional for verify/sign)'
+    required: false
+    default: ''
+  threshold:
+    description: 'Threshold M for M-of-N sealing (optional)'
+    required: false
+    default: ''
+  passphrase:
+    description: 'Private key passphrase (pass via GitHub Secrets; injected via PQ_SEAL_PASSPHRASE)'
+    required: false
+    default: ''
+  verify-key:
+    description: 'Path to signing public key for verify-then-decrypt or verify command'
+    required: false
+    default: ''
+  sig-file:
+    description: 'Path to detached .pqsig signature file'
+    required: false
+    default: ''
+  package-version:
+    description: 'Version of @hama-o/pq-seal to run'
+    required: false
+    default: '3.3.0'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run pq-seal
+      shell: bash
+      env:
+        PQ_CMD: ${{ inputs.command }}
+        PQ_INPUT: ${{ inputs.input }}
+        PQ_KEYS: ${{ inputs.keys }}
+        PQ_OUTPUT: ${{ inputs.output }}
+        PQ_THRESHOLD: ${{ inputs.threshold }}
+        PQ_SEAL_PASSPHRASE: ${{ inputs.passphrase }}
+        PQ_VERIFY_KEY: ${{ inputs.verify-key }}
+        PQ_SIG_FILE: ${{ inputs.sig-file }}
+        PQ_PKG_VERSION: ${{ inputs.package-version }}
+      run: |
+        set -euo pipefail
+
+        ARGS=()
+        case "$PQ_CMD" in
+          encrypt|decrypt|seal-env|unseal-env)
+            if [ -z "$PQ_OUTPUT" ]; then
+              echo "::error::'output' input is required for command '$PQ_CMD'"
+              exit 1
+            fi
+            ARGS=("$PQ_CMD" "$PQ_INPUT" "$PQ_KEYS" "$PQ_OUTPUT")
+            ;;
+          sign)
+            ARGS=("sign" "$PQ_INPUT" "$PQ_KEYS")
+            [ -n "$PQ_OUTPUT" ] && ARGS+=("$PQ_OUTPUT")
+            ;;
+          verify)
+            if [ -z "$PQ_SIG_FILE" ]; then
+              echo "::error::'sig-file' input is required for command 'verify'"
+              exit 1
+            fi
+            ARGS=("verify" "$PQ_INPUT" "$PQ_SIG_FILE" "$PQ_KEYS")
+            ;;
+          *)
+            echo "::error::Unsupported pq-seal command: $PQ_CMD"
+            exit 1
+            ;;
+        esac
+
+        [ -n "$PQ_THRESHOLD" ] && ARGS+=("--threshold" "$PQ_THRESHOLD")
+        [ -n "$PQ_VERIFY_KEY" ] && ARGS+=("--verify" "$PQ_VERIFY_KEY")
+        if [ "$PQ_CMD" = "decrypt" ] && [ -n "$PQ_SIG_FILE" ]; then
+          ARGS+=("--sig" "$PQ_SIG_FILE")
+        fi
+
+        npx --yes "@hama-o/pq-seal@${PQ_PKG_VERSION}" "${ARGS[@]}"

@@ -118,6 +118,7 @@ const { plaintextContent } = unsealEnvContent(sealedContent, unlocked);
 console.log(plaintextContent);
 ```
 
+
 ## Benchmark (vs. RSA-4096)
 Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
 
@@ -130,3 +131,16 @@ Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
 
 ## Security & Audit Status
 This project has completed an internal self-audit ([AUDIT.md](AUDIT.md)) and formal protocol specification ([SPEC.md](SPEC.md)), but has **not** undergone an independent third-party cryptographic audit. See [SECURITY.md](SECURITY.md) before using for high-value production secrets.
+
+## GitHub Actions (CI/CD)
+Decrypt `.env.pqseal` or verify & decrypt build artifacts in one step:
+
+```yaml
+- name: Unseal production .env
+  uses: hama-o/pq-seal@v3
+  with:
+    command: unseal-env
+    input: .env.pqseal
+    keys: ci-deploy.priv.json
+    output: .env
+    passphrase: ${{ secrets.PQ_SEAL_PASSPHRASE }}
