@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>pq-seal — Post-Quantum Hybrid Encryptor (Live Demo)</title>
+  <style>
+    :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --muted: #8b949e; --accent: #2f81f7; --ok: #3fb950; --err: #f85149; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 24px; line-height: 1.5; }
+    .container { max-width: 920px; margin: 0 auto; }
+    header { border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 24px; }
+    h1 { margin: 0 0 6px; font-size: 1.7rem; }
+    .badge { display: inline-block; font-size: 0.78rem; padding: 3px 10px; border-radius: 999px; background: #1f2937; border: 1px solid var(--border); color: var(--ok); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 18px; }
+    h2 { margin: 0 0 12px; font-size: 1.1rem; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
+    textarea { width: 100%; min-height: 110px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-family: ui-monospace, monospace; font-size: 0.8rem; resize: vertical; }
+    button { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 9px 16px; font-weight: 600; cursor: pointer; margin-top: 10px; margin-right: 8px; }
+    button.secondary { background: #21262d; border: 1px solid var(--border); }
+    button:hover { opacity: 0.9; }
+    .status { margin-top: 10px; font-size: 0.85rem; }
+    .ok { color: var(--ok); }
+    .err { color: var(--err); }
+    footer { text-align: center; color: var(--muted); font-size: 0.82rem; margin-top: 24px; }
+    a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>pq-seal <span class="badge">100% Client-Side • Zero Server</span></h1>
+      <p style="color: var(--muted); margin: 4px 0 0;">
+        Post-Quantum Hybrid Encryptor (<strong>ML-KEM-768 + X25519 + AES-256-GCM</strong>). Compatible with the <code>pq-seal</code> CLI.
+      </p>
+    </header>
+
+    <section class="card">
+      <h2>1. Generate Hybrid Keypair</h2>
+      <button id="btnKeygen">Generate ML-KEM-768 + X25519 Keys</button>
+      <div id="keygenStatus" class="status"></div>
+      <div class="grid" style="margin-top: 12px;">
+        <div>
+          <label>Public Key (Share safely)</label>
+          <textarea id="pubKey" placeholder="Click Generate or paste a .pub.json key..."></textarea>
+        </div>
+        <div>
+          <label>Private Key (Keep secret — never leaves your browser)</label>
+          <textarea id="privKey" placeholder="Click Generate or paste a .priv.json key..."></textarea>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>2. Encrypt Secret (Hybrid KEM + AES-256-GCM)</h2>
+      <label>Plaintext (e.g., .env secrets or sensitive message)</label>
+      <textarea id="plaintext" placeholder="API_KEY=sk_live_quantum_safe_2026"></textarea>
+      <button id="btnEncrypt">Encrypt</button>
+      <button id="btnTamper" class="secondary">Simulate Tampering (Modify 1 Byte)</button>
+      <div id="encStatus" class="status"></div>
+      <label style="margin-top: 12px;">Encrypted Envelope (.pqseal JSON)</label>
+      <textarea id="envelope" placeholder="Encrypted output will appear here..."></textarea>
+    </section>
+
+    <section class="card">
+      <h2>3. Decrypt & Verify Integrity</h2>
+      <button id="btnDecrypt">Decrypt Envelope</button>
+      <div id="decStatus" class="status"></div>
+      <label style="margin-top: 12px;">Recovered Plaintext</label>
+      <textarea id="decrypted" readonly placeholder="Decrypted & verified text will appear here..."></textarea>
+    </section>
+
+    <footer>
+      Open-source on <a href="https://github.com/hama-o/pq-seal" target="_blank">GitHub (hama-o/pq-seal)</a> • NIST FIPS 203 Hybrid Design
+    </footer>
+  </div>
+
+  <script type="module">
+    import { ml_kem768 } from 'https://esm.sh/@noble/post-quantum@0.2.1/ml-kem';
+    import { x25519 } from 'https://esm.sh/@noble/curves@1.8.1/ed25519';
+
+    const PROTOCOL_VERSION = 'pq-seal-v1';
+    const AAD = new TextEncoder().encode(`${PROTOCOL_VERSION}:ML-KEM-768+X25519+AES-256-GCM`);
+    const SPKI_PREFIX = new Uint8Array([0x30,0x2a,0x30,0x05,0x06,0x03,0x2b,0x65,0x6e,0x03,0x21,0x00]);
+    const PKCS8_PREFIX = new Uint8Array([0x30,0x2e,0x02,0x01,0x00,0x30,0x05,0x06,0x03,0x2b,0x65,0x6e,0x04,0x22,0x04,0x20]);
+
+    const concat = (...arrs) => {
+      const total = arrs.reduce((s, a) => s + a.length, 0);
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const a of arrs) { out.set(a, off); off += a.length; }
+      return out;
+    };
+
+    const toB64 = (bytes) => {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    };
+
+    const fromB64 = (str) => Uint8Array.from(atob(str), c => c.charCodeAt(0));
+
+    async function deriveAesKey(ikm, salt, usage) {
+      const baseKey = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+      return crypto.subtle.deriveKey(
+        { name: 'HKDF', hash: 'SHA-256', salt, info: AAD },
+        baseKey,
+        { name: 'AES-GCM', length: 256 },
+        false,
+        [usage]
+      );
+    }
+
+    const $ = (id) => document.getElementById(id);
+
+    $('btnKeygen').onclick = () => {
+      const t0 = performance.now();
+      const xPriv = x25519.utils.randomPrivateKey();
+      const xPub = x25519.getPublicKey(xPriv);
+      const pq = ml_kem768.keygen();
+
+      const pubObj = {
+        version: PROTOCOL_VERSION,
+        x25519: toB64(concat(SPKI_PREFIX, xPub)),
+        ml_kem768: toB64(pq.publicKey)
+      };
+      const privObj = {
+        version: PROTOCOL_VERSION,
+        x25519: toB64(concat(PKCS8_PREFIX, xPriv)),
+        ml_kem768: toB64(pq.secretKey)
+      };
+
+      $('pubKey').value = JSON.stringify(pubObj, null, 2);
+      $('privKey').value = JSON.stringify(privObj, null, 2);
+      $('keygenStatus').innerHTML = `<span class="ok">[+] Hybrid keypair generated in ${(performance.now() - t0).toFixed(2)} ms.</span>`;
+    };
+
+    $('btnEncrypt').onclick = async () => {
+      try {
+        const t0 = performance.now();
+        const recPub = JSON.parse($('pubKey').value);
+        const plainBytes = new TextEncoder().encode($('plaintext').value);
+
+        const ephPriv = x25519.utils.randomPrivateKey();
+        const ephPub = x25519.getPublicKey(ephPriv);
+        const recXPubRaw = fromB64(recPub.x25519).slice(-32);
+        const classicalSecret = x25519.getSharedSecret(ephPriv, recXPubRaw);
+
+        const { cipherText: pqCipherText, sharedSecret: pqSecret } = ml_kem768.encapsulate(fromB64(recPub.ml_kem768));
+
+        const salt = crypto.getRandomValues(new Uint8Array(32));
+        const aesKey = await deriveAesKey(concat(classicalSecret, pqSecret), salt, 'encrypt');
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const enc = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: AAD, tagLength: 128 }, aesKey, plainBytes));
+
+        const envelope = {
+          version: PROTOCOL_VERSION,
+          suite: 'ML-KEM-768+X25519+AES-256-GCM',
+          ephemeralX25519Pub: toB64(concat(SPKI_PREFIX, ephPub)),
+          pqCipherText: toB64(pqCipherText),
+          salt: toB64(salt),
+          iv: toB64(iv),
+          authTag: toB64(enc.slice(-16)),
+          ciphertext: toB64(enc.slice(0, -16))
+        };
+
+        $('envelope').value = JSON.stringify(envelope, null, 2);
+        $('encStatus').innerHTML = `<span class="ok">[+] Encrypted in ${(performance.now() - t0).toFixed(2)} ms.</span>`;
+      } catch (e) {
+        $('encStatus').innerHTML = `<span class="err">[!] Error: ${e.message}</span>`;
+      }
+    };
+
+    $('btnTamper').onclick = () => {
+      try {
+        const env = JSON.parse($('envelope').value);
+        const first = env.ciphertext[0] === 'A' ? 'B' : 'A';
+        env.ciphertext = first + env.ciphertext.slice(1);
+        $('envelope').value = JSON.stringify(env, null, 2);
+        $('encStatus').innerHTML = `<span class="err">[!] Tampered with ciphertext! Try decrypting now to verify AEAD protection.</span>`;
+      } catch (e) {
+        $('encStatus').innerHTML = `<span class="err">[!] Encrypt something first before tampering.</span>`;
+      }
+    };
+
+    $('btnDecrypt').onclick = async () => {
+      try {
+        const t0 = performance.now();
+        const env = JSON.parse($('envelope').value);
+        const recPriv = JSON.parse($('privKey').value);
+        if (env.version !== PROTOCOL_VERSION) throw new Error('Unsupported protocol version');
+
+        const classicalSecret = x25519.getSharedSecret(
+          fromB64(recPriv.x25519).slice(-32),
+          fromB64(env.ephemeralX25519Pub).slice(-32)
+        );
+        const pqSecret = ml_kem768.decapsulate(fromB64(env.pqCipherText), fromB64(recPriv.ml_kem768));
+
+        const aesKey = await deriveAesKey(concat(classicalSecret, pqSecret), fromB64(env.salt), 'decrypt');
+        const combined = concat(fromB64(env.ciphertext), fromB64(env.authTag));
+        const plainBuf = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: fromB64(env.iv), additionalData: AAD, tagLength: 128 },
+          aesKey,
+          combined
+        );
+
+        $('decrypted').value = new TextDecoder().decode(plainBuf);
+        $('decStatus').innerHTML = `<span class="ok">[+] Decrypted & authenticated in ${(performance.now() - t0).toFixed(2)} ms.</span>`;
+      } catch (e) {
+        $('decrypted').value = '';
+        $('decStatus').innerHTML = `<span class="err">[!] Authentication Failed: Invalid key or tampered ciphertext!</span>`;
+      }
+    };
+  </script>
+</body>
+</html>

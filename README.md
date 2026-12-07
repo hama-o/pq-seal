@@ -1,5 +1,8 @@
 # pq-seal
+[![Security Tests](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml/badge.svg)](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
+> **Live Browser Demo (100% Client-Side):** [Try pq-seal online](https://hama-o.github.io/pq-seal/)
 A lightweight **Post-Quantum Hybrid File Encryptor** combining classical elliptic-curve cryptography (**X25519**) with NIST-standardized post-quantum cryptography (**ML-KEM-768 / FIPS 203**) and **AES-256-GCM**.
 
 ## Why pq-seal?
