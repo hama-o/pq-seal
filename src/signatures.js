@@ -1,9 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { PROTOCOL_VERSION } from './keys.js';
+import { PROTOCOL_VERSION, assertBase64ByteLength, validateScryptParams } from './keys.js';
 
-// Ensure WebCrypto API is available globally on Node.js 18
 if (!globalThis.crypto?.getRandomValues) {
   globalThis.crypto = crypto.webcrypto;
 }
@@ -12,26 +11,27 @@ const SIGN_KEY_AT_REST_AAD = Buffer.from(`${PROTOCOL_VERSION}:signing-key:scrypt
 const SIG_DOMAIN_PREFIX = Buffer.from(`${PROTOCOL_VERSION}:sig:ML-DSA-65+Ed25519:sha256:`);
 const SCRYPT_PARAMS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 
-/**
- * Generates a hybrid signing keypair (Ed25519 + ML-DSA-65 / NIST FIPS 204)
- * with the private key encrypted at rest using scrypt + AES-256-GCM.
- */
+// Strict byte-length constants (NIST FIPS 204 & RFC 8032 DER)
+const ED25519_SPKI_LEN = 44;
+const ED25519_PKCS8_LEN = 48;
+const ED25519_SIG_LEN = 64;
+const ML_DSA_65_PUB_LEN = 1952;
+const ML_DSA_65_PRIV_LEN = 4032;
+const ML_DSA_65_SIG_LEN = 3309;
+
 export function generateSigningKeypair(signerId = 'default', passphrase) {
   if (!passphrase || typeof passphrase !== 'string' || passphrase.length < 1) {
     throw new Error('A non-empty passphrase is required to protect the signing private key.');
   }
 
-  // 1. Classical Ed25519
   const ed = crypto.generateKeyPairSync('ed25519');
   const edPub = ed.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
   const edPriv = ed.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
 
-  // 2. Post-Quantum ML-DSA-65 (NIST FIPS 204)
   const pq = ml_dsa65.keygen();
   const pqPub = Buffer.from(pq.publicKey).toString('base64');
   const pqPriv = Buffer.from(pq.secretKey).toString('base64');
 
-  // 3. Encrypt private signing key at rest
   const salt = crypto.randomBytes(32);
   const iv = crypto.randomBytes(12);
   const kek = crypto.scryptSync(passphrase, salt, 32, SCRYPT_PARAMS);
@@ -45,6 +45,9 @@ export function generateSigningKeypair(signerId = 'default', passphrase) {
   cipher.setAAD(SIGN_KEY_AT_REST_AAD);
   const encryptedPriv = Buffer.concat([cipher.update(rawPrivatePayload), cipher.final()]);
   const authTag = cipher.getAuthTag();
+
+  rawPrivatePayload.fill(0);
+  kek.fill(0);
 
   return {
     publicKey: {
@@ -67,24 +70,24 @@ export function generateSigningKeypair(signerId = 'default', passphrase) {
   };
 }
 
-/**
- * Unlocks a passphrase-protected hybrid signing private key in memory.
- */
 export function unlockSigningKey(encryptedSignPriv, passphrase) {
-  if (encryptedSignPriv.version !== PROTOCOL_VERSION || encryptedSignPriv.type !== 'signing-private-key') {
+  if (!encryptedSignPriv || encryptedSignPriv.version !== PROTOCOL_VERSION || encryptedSignPriv.type !== 'signing-private-key') {
     throw new Error('Invalid or unsupported signing private key file.');
   }
-  if (!passphrase) {
+  if (!passphrase || typeof passphrase !== 'string') {
     throw new Error('Passphrase is required to unlock the signing private key.');
   }
 
-  const { N, r, p } = encryptedSignPriv.kdf;
-  const salt = Buffer.from(encryptedSignPriv.salt, 'base64');
-  const iv = Buffer.from(encryptedSignPriv.iv, 'base64');
-  const authTag = Buffer.from(encryptedSignPriv.authTag, 'base64');
+  const scryptOpts = validateScryptParams(encryptedSignPriv.kdf);
+  const salt = assertBase64ByteLength(encryptedSignPriv.salt, 32, 'signingKey.salt');
+  const iv = assertBase64ByteLength(encryptedSignPriv.iv, 12, 'signingKey.iv');
+  const authTag = assertBase64ByteLength(encryptedSignPriv.authTag, 16, 'signingKey.authTag');
+  if (typeof encryptedSignPriv.ciphertext !== 'string' || encryptedSignPriv.ciphertext.length === 0) {
+    throw new Error('Missing signingKey.ciphertext.');
+  }
   const ciphertext = Buffer.from(encryptedSignPriv.ciphertext, 'base64');
 
-  const kek = crypto.scryptSync(passphrase, salt, 32, { N, r, p, maxmem: 64 * 1024 * 1024 });
+  const kek = crypto.scryptSync(passphrase, salt, 32, scryptOpts);
 
   try {
     const decipher = crypto.createDecipheriv('aes-256-gcm', kek, iv);
@@ -92,20 +95,25 @@ export function unlockSigningKey(encryptedSignPriv, passphrase) {
     decipher.setAuthTag(authTag);
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     const parsed = JSON.parse(plaintext.toString('utf8'));
+    plaintext.fill(0);
+
+    assertBase64ByteLength(parsed.ed25519, ED25519_PKCS8_LEN, 'decrypted.ed25519');
+    assertBase64ByteLength(parsed.ml_dsa65, ML_DSA_65_PRIV_LEN, 'decrypted.ml_dsa65');
+
     return {
       version: PROTOCOL_VERSION,
       id: encryptedSignPriv.id || 'default',
       ed25519: parsed.ed25519,
       ml_dsa65: parsed.ml_dsa65,
     };
-  } catch {
+  } catch (err) {
+    if (err.message.startsWith('Invalid byte length')) throw err;
     throw new Error('Failed to unlock signing private key: invalid passphrase or corrupted key file.');
+  } finally {
+    kek.fill(0);
   }
 }
 
-/**
- * Computes SHA-256 digest of a file of any size via streaming.
- */
 export function hashFileStream(filePath) {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
@@ -124,25 +132,17 @@ function buildSigningMessage(fileDigest, signerId) {
   ]);
 }
 
-/**
- * Creates a detached hybrid signature (Ed25519 + ML-DSA-65) over any file.
- */
 export async function signFileStream(filePath, unlockedSignPriv) {
+  const edPrivBytes = assertBase64ByteLength(unlockedSignPriv.ed25519, ED25519_PKCS8_LEN, 'ed25519');
+  const pqPrivBytes = assertBase64ByteLength(unlockedSignPriv.ml_dsa65, ML_DSA_65_PRIV_LEN, 'ml_dsa65');
+
   const fileDigest = await hashFileStream(filePath);
   const signerId = unlockedSignPriv.id || 'default';
   const message = buildSigningMessage(fileDigest, signerId);
 
-  // 1. Classical Ed25519 signature
-  const edPrivKey = crypto.createPrivateKey({
-    key: Buffer.from(unlockedSignPriv.ed25519, 'base64'),
-    format: 'der',
-    type: 'pkcs8',
-  });
+  const edPrivKey = crypto.createPrivateKey({ key: edPrivBytes, format: 'der', type: 'pkcs8' });
   const edSig = crypto.sign(null, message, edPrivKey);
-
-  // 2. Post-Quantum ML-DSA-65 signature
-  const pqPrivBytes = new Uint8Array(Buffer.from(unlockedSignPriv.ml_dsa65, 'base64'));
-  const pqSig = ml_dsa65.sign(new Uint8Array(message), pqPrivBytes);
+  const pqSig = ml_dsa65.sign(new Uint8Array(message), new Uint8Array(pqPrivBytes));
 
   return {
     version: PROTOCOL_VERSION,
@@ -157,21 +157,24 @@ export async function signFileStream(filePath, unlockedSignPriv) {
   };
 }
 
-/**
- * Verifies a detached hybrid signature. BOTH Ed25519 and ML-DSA-65 must be valid.
- */
 export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
-  if (sigEnvelope.version !== PROTOCOL_VERSION || sigEnvelope.type !== 'pq-seal-signature') {
+  if (!sigEnvelope || sigEnvelope.version !== PROTOCOL_VERSION || sigEnvelope.type !== 'pq-seal-signature') {
     throw new Error('Invalid or unsupported signature envelope.');
   }
-  if (signerPubKey.type !== 'signing-public-key') {
+  if (!signerPubKey || signerPubKey.type !== 'signing-public-key') {
     throw new Error('Provided public key is not a pq-seal signing public key.');
   }
 
+  const edPubBytes = assertBase64ByteLength(signerPubKey.ed25519, ED25519_SPKI_LEN, 'signerPubKey.ed25519');
+  const pqPubBytes = assertBase64ByteLength(signerPubKey.ml_dsa65, ML_DSA_65_PUB_LEN, 'signerPubKey.ml_dsa65');
+
   const actualDigest = await hashFileStream(filePath);
+  if (typeof sigEnvelope.fileSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sigEnvelope.fileSha256)) {
+    return { valid: false, reason: 'Invalid fileSha256 format in signature envelope.' };
+  }
   const expectedDigest = Buffer.from(sigEnvelope.fileSha256, 'hex');
 
-  if (actualDigest.length !== expectedDigest.length || !crypto.timingSafeEqual(actualDigest, expectedDigest)) {
+  if (!crypto.timingSafeEqual(actualDigest, expectedDigest)) {
     return { valid: false, reason: 'File SHA-256 digest mismatch (file was modified).' };
   }
 
@@ -182,33 +185,25 @@ export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
 
   const message = buildSigningMessage(actualDigest, signerId);
 
-  // 1. Verify Classical Ed25519
   let edValid = false;
   try {
-    const edPubKey = crypto.createPublicKey({
-      key: Buffer.from(signerPubKey.ed25519, 'base64'),
-      format: 'der',
-      type: 'spki',
-    });
-    edValid = crypto.verify(null, message, edPubKey, Buffer.from(sigEnvelope.ed25519Sig, 'base64'));
+    const edSigBytes = assertBase64ByteLength(sigEnvelope.ed25519Sig, ED25519_SIG_LEN, 'ed25519Sig');
+    const edPubKey = crypto.createPublicKey({ key: edPubBytes, format: 'der', type: 'spki' });
+    edValid = crypto.verify(null, message, edPubKey, edSigBytes);
   } catch {
     edValid = false;
   }
-
   if (!edValid) {
     return { valid: false, reason: 'Classical Ed25519 signature verification failed.' };
   }
 
-  // 2. Verify Post-Quantum ML-DSA-65
   let pqValid = false;
   try {
-    const pqSigBytes = new Uint8Array(Buffer.from(sigEnvelope.mlDsa65Sig, 'base64'));
-    const pqPubBytes = new Uint8Array(Buffer.from(signerPubKey.ml_dsa65, 'base64'));
-    pqValid = ml_dsa65.verify(pqSigBytes, new Uint8Array(message), pqPubBytes);
+    const pqSigBytes = assertBase64ByteLength(sigEnvelope.mlDsa65Sig, ML_DSA_65_SIG_LEN, 'mlDsa65Sig');
+    pqValid = ml_dsa65.verify(new Uint8Array(pqSigBytes), new Uint8Array(message), new Uint8Array(pqPubBytes));
   } catch {
     pqValid = false;
   }
-
   if (!pqValid) {
     return { valid: false, reason: 'Post-Quantum ML-DSA-65 signature verification failed.' };
   }

@@ -1,5 +1,8 @@
 export {
   PROTOCOL_VERSION,
+  assertBase64ByteLength,
+  validateScryptParams,
+  validateHybridPublicKey,
   generateHybridKeypair,
   unlockPrivateKey,
   wrapSecret,
@@ -10,6 +13,10 @@ export {
   MAGIC,
   FORMAT_VERSION,
   DEFAULT_CHUNK_SIZE,
+  MIN_CHUNK_SIZE,
+  MAX_CHUNK_SIZE,
+  MAX_HEADER_SIZE,
+  NONCE_PREFIX_LEN,
   encryptFileStream,
   decryptFileStream,
 } from './stream.js';

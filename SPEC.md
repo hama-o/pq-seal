@@ -118,6 +118,12 @@ Each chunk is encrypted with `AES-256-GCM(DEK, Nonce, chunkPlaintext, AAD)` and 
 - Reordering or dropping intermediate chunks causes a `chunkIndex` mismatch and authentication failure.
 - Truncating the file before the true end causes the `isFinal == 0x01` check to fail.
 
+### 5.3 Strict Parser & Parameter Bounds (v3.1 Hardening)
+Implementations MUST reject archives or key files that violate these bounds before allocating payload buffers:
+- `HdrLen`: `1 <= HdrLen <= 1,048,576` bytes (1 MiB).
+- `chunkSize`: integer in `[1,024 .. 16,777,216]` bytes (1 KiB to 16 MiB).
+- `noncePrefix`: exact 7 bytes (`96-bit GCM nonce = 7B prefix || 4B index || 1B isFinal`).
+- `scrypt` KDF: `N` must be a power of 2 in `[16,384 .. 131,072]`, `r` in `[1 .. 16]`, `p` in `[1 .. 4]`.
 ---
 
 ## 6. M-of-N Threshold Secret Sharing (`v2.1.0`)

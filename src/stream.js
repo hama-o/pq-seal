@@ -1,16 +1,40 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { PROTOCOL_VERSION, wrapSecret, unwrapSecret } from './keys.js';
+import path from 'node:path';
+import { PROTOCOL_VERSION, wrapSecret, unwrapSecret, assertBase64ByteLength } from './keys.js';
 import { splitSecret, combineShares } from './shamir.js';
 
 export const MAGIC = Buffer.from('PQSL', 'ascii');
 export const FORMAT_VERSION = 0x02;
 export const DEFAULT_CHUNK_SIZE = 65536; // 64 KB
+export const MIN_CHUNK_SIZE = 1024;      // 1 KB
+export const MAX_CHUNK_SIZE = 16 * 1024 * 1024; // 16 MB
+export const MAX_HEADER_SIZE = 1024 * 1024;     // 1 MB
+export const NONCE_PREFIX_LEN = 7;
 const AUTH_TAG_LEN = 16;
+
+function assertDistinctPaths(inputPath, outputPath) {
+  if (path.resolve(inputPath) === path.resolve(outputPath)) {
+    throw new Error('Input and output paths must be different to prevent overwriting the source file.');
+  }
+}
+
+function validateChunkSize(chunkSize) {
+  if (!Number.isInteger(chunkSize) || chunkSize < MIN_CHUNK_SIZE || chunkSize > MAX_CHUNK_SIZE) {
+    throw new Error(`Invalid chunkSize ${chunkSize}: must be an integer between ${MIN_CHUNK_SIZE} and ${MAX_CHUNK_SIZE} bytes.`);
+  }
+}
+
+function buildTempPath(outputPath) {
+  const resolved = path.resolve(outputPath);
+  const dir = path.dirname(resolved);
+  const base = path.basename(resolved);
+  return path.join(dir, `.${base}.tmp-${crypto.randomBytes(6).toString('hex')}`);
+}
 
 function buildNonce(noncePrefix, chunkIndex, isFinal) {
   const nonce = Buffer.alloc(12);
-  noncePrefix.copy(nonce, 0, 0, 7);
+  noncePrefix.copy(nonce, 0, 0, NONCE_PREFIX_LEN);
   nonce.writeUInt32BE(chunkIndex, 7);
   nonce.writeUInt8(isFinal ? 0x01 : 0x00, 11);
   return nonce;
@@ -36,13 +60,15 @@ async function readExact(handle, length, position) {
 }
 
 /**
- * Encrypts a file of any size into the pq-seal v2 binary streaming format.
- * Supports single recipient (1-of-1) or M-of-N threshold sharing across multiple recipients.
+ * Encrypts a file atomically into the pq-seal v2 binary streaming format.
  */
 export async function encryptFileStream(inputPath, outputPath, recipientsInput, options = {}) {
-  const chunkSize = options.chunkSize || DEFAULT_CHUNK_SIZE;
-  const recipients = Array.isArray(recipientsInput) ? recipientsInput : [recipientsInput];
+  assertDistinctPaths(inputPath, outputPath);
 
+  const chunkSize = options.chunkSize !== undefined ? options.chunkSize : DEFAULT_CHUNK_SIZE;
+  validateChunkSize(chunkSize);
+
+  const recipients = Array.isArray(recipientsInput) ? recipientsInput : [recipientsInput];
   if (recipients.length === 0 || recipients.length > 255) {
     throw new Error('Between 1 and 255 recipients are required.');
   }
@@ -57,7 +83,6 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
     throw new Error('Threshold M must be at least 2 when sealing for multiple recipients (N > 1).');
   }
 
-  // Ensure unique recipient IDs when using multiple recipients
   const seenIds = new Set();
   for (const r of recipients) {
     const id = r.id || 'default';
@@ -68,7 +93,7 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
   }
 
   const dek = crypto.randomBytes(32);
-  const noncePrefix = crypto.randomBytes(7);
+  const noncePrefix = crypto.randomBytes(NONCE_PREFIX_LEN);
   let wrappedRecipients;
 
   if (n === 1) {
@@ -89,6 +114,10 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
   };
 
   const headerBytes = Buffer.from(JSON.stringify(headerObj), 'utf8');
+  if (headerBytes.length > MAX_HEADER_SIZE) {
+    throw new Error(`Serialized header (${headerBytes.length} bytes) exceeds MAX_HEADER_SIZE (${MAX_HEADER_SIZE} bytes).`);
+  }
+
   const prefix = Buffer.alloc(9);
   MAGIC.copy(prefix, 0);
   prefix.writeUInt8(FORMAT_VERSION, 4);
@@ -97,15 +126,19 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
   const fullHeader = Buffer.concat([prefix, headerBytes]);
   const headerHash = crypto.createHash('sha256').update(fullHeader).digest();
 
+  const tempPath = buildTempPath(outputPath);
   let inHandle;
   let outHandle;
+  let success = false;
+
   try {
     inHandle = await fs.open(inputPath, 'r');
     const { size: fileSize } = await inHandle.stat();
-    outHandle = await fs.open(outputPath, 'w');
+    outHandle = await fs.open(tempPath, 'w');
 
     await outHandle.write(fullHeader);
 
+    let chunksWritten = 0;
     if (fileSize === 0) {
       const nonce = buildNonce(noncePrefix, 0, true);
       const aad = buildChunkAAD(headerHash, 0, true);
@@ -113,41 +146,52 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
       cipher.setAAD(aad);
       cipher.final();
       await outHandle.write(cipher.getAuthTag());
-      return { bytesEncrypted: 0, chunks: 1, threshold: { m, n } };
+      chunksWritten = 1;
+    } else {
+      let offset = 0;
+      let chunkIndex = 0;
+      while (offset < fileSize) {
+        const toRead = Math.min(chunkSize, fileSize - offset);
+        const chunk = await readExact(inHandle, toRead, offset);
+        offset += chunk.length;
+        const isFinal = offset >= fileSize;
+
+        const nonce = buildNonce(noncePrefix, chunkIndex, isFinal);
+        const aad = buildChunkAAD(headerHash, chunkIndex, isFinal);
+        const cipher = crypto.createCipheriv('aes-256-gcm', dek, nonce);
+        cipher.setAAD(aad);
+
+        const encrypted = Buffer.concat([cipher.update(chunk), cipher.final(), cipher.getAuthTag()]);
+        await outHandle.write(encrypted);
+        chunkIndex++;
+      }
+      chunksWritten = chunkIndex;
     }
 
-    let offset = 0;
-    let chunkIndex = 0;
-    while (offset < fileSize) {
-      const toRead = Math.min(chunkSize, fileSize - offset);
-      const chunk = await readExact(inHandle, toRead, offset);
-      offset += chunk.length;
-      const isFinal = offset >= fileSize;
+    await outHandle.close();
+    outHandle = null;
+    await fs.rename(tempPath, outputPath);
+    success = true;
 
-      const nonce = buildNonce(noncePrefix, chunkIndex, isFinal);
-      const aad = buildChunkAAD(headerHash, chunkIndex, isFinal);
-      const cipher = crypto.createCipheriv('aes-256-gcm', dek, nonce);
-      cipher.setAAD(aad);
-
-      const encrypted = Buffer.concat([cipher.update(chunk), cipher.final(), cipher.getAuthTag()]);
-      await outHandle.write(encrypted);
-      chunkIndex++;
-    }
-
-    return { bytesEncrypted: fileSize, chunks: chunkIndex, threshold: { m, n } };
+    return { bytesEncrypted: fileSize, chunks: chunksWritten, threshold: { m, n } };
   } finally {
     dek.fill(0);
     if (inHandle) await inHandle.close();
     if (outHandle) await outHandle.close();
+    if (!success) {
+      await fs.unlink(tempPath).catch(() => {});
+    }
   }
 }
 
 /**
- * Decrypts and authenticates a pq-seal v2 binary streaming file.
- * Accepts a single unlocked private key (for 1-of-1) or an array of >= M unlocked keys (for M-of-N).
+ * Decrypts and authenticates a pq-seal v2 binary streaming file atomically.
  */
 export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput) {
+  assertDistinctPaths(inputPath, outputPath);
+
   const unlockedKeys = Array.isArray(unlockedKeysInput) ? unlockedKeysInput : [unlockedKeysInput];
+  const tempPath = buildTempPath(outputPath);
   let inHandle;
   let outHandle;
   let success = false;
@@ -171,6 +215,9 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
     }
 
     const headerLen = prefix.readUInt32BE(5);
+    if (headerLen === 0 || headerLen > MAX_HEADER_SIZE) {
+      throw new Error(`Header length (${headerLen} bytes) exceeds safe bounds [1..${MAX_HEADER_SIZE}].`);
+    }
     if (9 + headerLen + AUTH_TAG_LEN > fileSize) {
       throw new Error('Corrupted header length or truncated file.');
     }
@@ -178,14 +225,30 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
     const headerBytes = await readExact(inHandle, headerLen, 9);
     const fullHeader = Buffer.concat([prefix, headerBytes]);
     const headerHash = crypto.createHash('sha256').update(fullHeader).digest();
-    const headerObj = JSON.parse(headerBytes.toString('utf8'));
 
-    if (headerObj.version !== PROTOCOL_VERSION) {
-      throw new Error(`Unsupported protocol version: ${headerObj.version}`);
+    let headerObj;
+    try {
+      headerObj = JSON.parse(headerBytes.toString('utf8'));
+    } catch {
+      throw new Error('Malformed JSON in .pqseal header.');
     }
 
-    const m = headerObj.threshold?.m || 1;
-    const n = headerObj.threshold?.n || 1;
+    if (!headerObj || headerObj.version !== PROTOCOL_VERSION) {
+      throw new Error(`Unsupported protocol version: ${headerObj?.version}`);
+    }
+
+    validateChunkSize(headerObj.chunkSize);
+    const noncePrefix = assertBase64ByteLength(headerObj.noncePrefix, NONCE_PREFIX_LEN, 'header.noncePrefix');
+
+    if (!Array.isArray(headerObj.recipients) || headerObj.recipients.length === 0 || headerObj.recipients.length > 255) {
+      throw new Error('Invalid recipients list in .pqseal header.');
+    }
+
+    const m = headerObj.threshold?.m ?? 1;
+    const n = headerObj.threshold?.n ?? 1;
+    if (!Number.isInteger(m) || !Number.isInteger(n) || m < 1 || m > n || n !== headerObj.recipients.length) {
+      throw new Error(`Invalid threshold metadata (${m}-of-${n}) in header.`);
+    }
 
     if (n === 1) {
       const key = unlockedKeys[0];
@@ -207,8 +270,8 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
       const usedKeyIds = new Set();
 
       for (const key of unlockedKeys.slice(0, m)) {
-        if (usedKeyIds.has(key.id)) {
-          throw new Error(`Duplicate private key provided for custodian "${key.id}".`);
+        if (!key || usedKeyIds.has(key.id)) {
+          throw new Error(`Duplicate or invalid private key provided for custodian "${key?.id}".`);
         }
         usedKeyIds.add(key.id);
 
@@ -228,11 +291,8 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
       shares.forEach((s) => s.fill(0));
     }
 
-    const noncePrefix = Buffer.from(headerObj.noncePrefix, 'base64');
-    const chunkSize = headerObj.chunkSize;
-    const encryptedChunkSize = chunkSize + AUTH_TAG_LEN;
-
-    outHandle = await fs.open(outputPath, 'w');
+    const encryptedChunkSize = headerObj.chunkSize + AUTH_TAG_LEN;
+    outHandle = await fs.open(tempPath, 'w');
 
     let offset = 9 + headerLen;
     let chunkIndex = 0;
@@ -267,14 +327,18 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
       chunkIndex++;
     }
 
+    await outHandle.close();
+    outHandle = null;
+    await fs.rename(tempPath, outputPath);
     success = true;
+
     return { bytesDecrypted: totalPlainBytes, chunks: chunkIndex, threshold: { m, n } };
   } finally {
     if (dek) dek.fill(0);
     if (inHandle) await inHandle.close();
     if (outHandle) await outHandle.close();
-    if (!success && outHandle) {
-      await fs.unlink(outputPath).catch(() => {});
+    if (!success) {
+      await fs.unlink(tempPath).catch(() => {});
     }
   }
 }
