@@ -10,18 +10,21 @@ import {
   unlockSigningKey,
   signFileStream,
   verifyFileStream,
+  sealEnvFile,
+  unsealEnvFile,
 } from './crypto.js';
 
 function showHelp() {
   console.log(`
-pq-seal v2.2 — Post-Quantum Threshold Sealing & Hybrid Signatures
-  KEM: ML-KEM-768 + X25519 | Threshold: Shamir GF(2^8) | Signatures: ML-DSA-65 + Ed25519
+pq-seal v3.2 — Post-Quantum Threshold Secret Sealing, Hybrid Signatures & .env Encryption
 
 Usage:
   node src/cli.js keygen <prefix> [--id <name>] [--passphrase <pass>]
   node src/cli.js keygen-sign <prefix> [--id <name>] [--passphrase <pass>]
   node src/cli.js encrypt <file> <pubKey1[,pubKey2,...]> <out.pqseal> [--threshold <M>] [--sign <signPriv> --sign-passphrase <pass>]
   node src/cli.js decrypt <file.pqseal> <privKey1[,privKey2,...]> <out> [--passphrase <p1[,p2,...]>] [--verify <signPub> --sig <file.pqsig>]
+  node src/cli.js seal-env <.env> <pubKey1[,pubKey2,...]> <out.env.pqseal> [--threshold <M>]
+  node src/cli.js unseal-env <in.env.pqseal> <privKey1[,privKey2,...]> <out.env> [--passphrase <p1[,p2,...]>]
   node src/cli.js sign <file> <signPrivKey> [out.pqsig] [--passphrase <pass>]
   node src/cli.js verify <file> <sig.pqsig> <signPubKey>
 `);
@@ -57,6 +60,25 @@ async function resolveSinglePassphrase(flagValue, promptText) {
   return askPassphrase(promptText);
 }
 
+async function unlockCustodianKeys(privKeysArg, flags) {
+  const privKeyPaths = privKeysArg.split(',').map((s) => s.trim()).filter(Boolean);
+  const encryptedPrivs = privKeyPaths.map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
+  const flagPasses = flags.passphrase ? flags.passphrase.split(',') : [];
+  const unlockedKeys = [];
+
+  for (let i = 0; i < encryptedPrivs.length; i++) {
+    const encKey = encryptedPrivs[i];
+    const keyLabel = encKey.id || privKeyPaths[i];
+    let pass = flagPasses[i] ?? (flagPasses.length === 1 ? flagPasses[0] : undefined);
+    if (!pass && process.env.PQ_SEAL_PASSPHRASE) pass = process.env.PQ_SEAL_PASSPHRASE;
+    if (!pass) {
+      pass = await askPassphrase(`Enter passphrase for custodian "${keyLabel}": `);
+    }
+    unlockedKeys.push(unlockPrivateKey(encKey, pass));
+  }
+  return unlockedKeys;
+}
+
 async function main() {
   const [, , command, ...rest] = process.argv;
   const { positional, flags } = parseFlags(rest);
@@ -84,16 +106,12 @@ async function main() {
         showHelp();
         process.exit(1);
       }
-      const pubKeyPaths = pubKeysArg.split(',').map((s) => s.trim()).filter(Boolean);
-      const pubKeys = pubKeyPaths.map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
+      const pubKeys = pubKeysArg.split(',').map((s) => s.trim()).filter(Boolean).map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
 
       const res = await encryptFileStream(inputFile, outputFile, pubKeys, { threshold });
       const ids = pubKeys.map((k) => k.id).join(', ');
-      console.log(
-        `[+] Sealed ${inputFile} (${res.bytesEncrypted} bytes, ${res.chunks} chunks) ` +
-        `with ${res.threshold.m}-of-${res.threshold.n} threshold [${ids}] -> ${outputFile}`
-      );
+      console.log(`[+] Sealed ${inputFile} (${res.bytesEncrypted} bytes, ${res.chunks} chunks) with ${res.threshold.m}-of-${res.threshold.n} [${ids}] -> ${outputFile}`);
 
       if (flags.sign) {
         const encSignPriv = JSON.parse(fs.readFileSync(flags.sign, 'utf8'));
@@ -110,41 +128,37 @@ async function main() {
         showHelp();
         process.exit(1);
       }
-
-      // Optional Verify-then-Decrypt
       if (flags.verify) {
         const sigPath = flags.sig || `${inputFile}.pqsig`;
         const sigEnvelope = JSON.parse(fs.readFileSync(sigPath, 'utf8'));
         const signPub = JSON.parse(fs.readFileSync(flags.verify, 'utf8'));
         const vRes = await verifyFileStream(inputFile, sigEnvelope, signPub);
-        if (!vRes.valid) {
-          throw new Error(`Signature verification failed before decryption: ${vRes.reason}`);
-        }
+        if (!vRes.valid) throw new Error(`Signature verification failed before decryption: ${vRes.reason}`);
         console.log(`[+] Verified hybrid signature (ML-DSA-65 + Ed25519) from "${vRes.signerId}"`);
       }
 
-      const privKeyPaths = privKeysArg.split(',').map((s) => s.trim()).filter(Boolean);
-      const encryptedPrivs = privKeyPaths.map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
-
-      const flagPasses = flags.passphrase ? flags.passphrase.split(',') : [];
-      const unlockedKeys = [];
-
-      for (let i = 0; i < encryptedPrivs.length; i++) {
-        const encKey = encryptedPrivs[i];
-        const keyLabel = encKey.id || privKeyPaths[i];
-        let pass = flagPasses[i] ?? (flagPasses.length === 1 ? flagPasses[0] : undefined);
-        if (!pass && process.env.PQ_SEAL_PASSPHRASE) pass = process.env.PQ_SEAL_PASSPHRASE;
-        if (!pass) {
-          pass = await askPassphrase(`Enter passphrase for custodian "${keyLabel}": `);
-        }
-        unlockedKeys.push(unlockPrivateKey(encKey, pass));
-      }
-
+      const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags);
       const res = await decryptFileStream(inputFile, outputFile, unlockedKeys);
-      console.log(
-        `[+] Decrypted & verified ${inputFile} (${res.bytesDecrypted} bytes, ${res.chunks} chunks, ` +
-        `${res.threshold.m}-of-${res.threshold.n} recovered) -> ${outputFile}`
-      );
+      console.log(`[+] Decrypted & verified ${inputFile} (${res.bytesDecrypted} bytes, ${res.chunks} chunks, ${res.threshold.m}-of-${res.threshold.n}) -> ${outputFile}`);
+    } else if (command === 'seal-env') {
+      const [inputFile, pubKeysArg, outputFile] = positional;
+      if (!inputFile || !pubKeysArg || !outputFile) {
+        showHelp();
+        process.exit(1);
+      }
+      const pubKeys = pubKeysArg.split(',').map((s) => s.trim()).filter(Boolean).map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
+      const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
+      const res = await sealEnvFile(inputFile, outputFile, pubKeys, { threshold });
+      console.log(`[+] Sealed ${res.encryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n}, git-diff friendly) -> ${outputFile}`);
+    } else if (command === 'unseal-env') {
+      const [inputFile, privKeysArg, outputFile] = positional;
+      if (!inputFile || !privKeysArg || !outputFile) {
+        showHelp();
+        process.exit(1);
+      }
+      const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags);
+      const res = await unsealEnvFile(inputFile, outputFile, unlockedKeys);
+      console.log(`[+] Unsealed & verified ${res.decryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n}) -> ${outputFile}`);
     } else if (command === 'sign') {
       const [inputFile, signPrivFile, outSigFile] = positional;
       if (!inputFile || !signPrivFile) {

@@ -33,3 +33,10 @@ export {
   signFileStream,
   verifyFileStream,
 } from './signatures.js';
+export {
+  ENV_HEADER_PREFIX,
+  sealEnvContent,
+  unsealEnvContent,
+  sealEnvFile,
+  unsealEnvFile,
+} from './env.js';
