@@ -22,7 +22,7 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
    Optional Detached Hybrid Signature (ML-DSA-65 / FIPS 204 + Ed25519)
 ```
 
-## Key Features (v3.2.0)
+## Key Features (v3.5.0)
 - **M-of-N Post-Quantum Threshold Sealing:** Split recovery authority across `N` custodians requiring any `M` to cooperate (`2 <= M <= N <= 255`).
 - **Hybrid Post-Quantum KEM (`ML-KEM-768 + X25519`):** Both classical and post-quantum layers must be broken to compromise any share.
 - **Hybrid Digital Signatures (`ML-DSA-65 + Ed25519`):** Supports **Encrypt-then-Sign** and **Verify-then-Decrypt** with strict AND verification.
@@ -30,7 +30,8 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
 - **Binary Streaming Format (`PQSL v2`):** Constant-memory chunked encryption with strict parser bounds, atomic file writes, header binding, reordering protection, and truncation detection.
 - **Encrypted Keys at Rest:** All private keys (`*.priv.json`, `*.sign.priv.json`) are protected with `scrypt` + `AES-256-GCM`.
 - **Zero-Server Web UI:** Client-side browser app on GitHub Pages compatible with the `PQSL v2` binary CLI format.
-
+- **Zero-Plaintext Key Rotation:** Revoke departed custodians and rotate DEKs in place (rotate/rotate-env --in-place).
+- **TypeScript & CI/CD Ready:** Ships with bundled index.d.ts definitions and an official GitHub Action.
 ## Roadmap
 - [x] **v2.0.0:** Passphrase-protected private keys (`scrypt`) & `PQSL v2` binary streaming format.
 - [x] **v2.1.0:** M-of-N Post-Quantum Threshold Secret Sharing (Shamir over `GF(2^8)`).
@@ -40,6 +41,8 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
 - [x] **v3.1.0:** Parser hardening (strict bounds for header, chunkSize, `scrypt`), atomic file writes, overwrite guards, and fuzzing (`tests/fuzz.test.js`).
 - [x] **v3.2.0:** Git-diff-friendly `.env` value-only sealing (`seal-env` / `unseal-env`) with key-swap protection, published on npm as `@hama-o/pq-seal`.
 - [x] **v3.3.0:** Zero-plaintext streaming key rotation & custodian revocation (`rotate` / `rotate-env` with atomic `--in-place` support).
+- [x] **v3.4.0:** Official GitHub Action (`hama-o/pq-seal`) published on GitHub Marketplace.
+- [x] **v3.5.0:** Bundled TypeScript definitions (`index.d.ts`), `.env` sealing in Web UI, and CodeQL security hardening.
 ## Installation (npm)
 ```bash
 # Run directly without cloning
@@ -65,8 +68,13 @@ npm run benchmark
 
 *(If running from source without global install, replace `pq-seal` with `node src/cli.js`.)*
 
-### 1. M-of-N Post-Quantum Threshold Sealing (2-of-3)
+### 4. Zero-Plaintext Key Rotation & Revocation (v3.3.0)
 ```bash
+# Revoke bob and authorize dave in-place without writing plaintext to disk
+pq-seal rotate-env .env.pqseal alice.priv.json,charlie.priv.json alice.pub.json,charlie.pub.json,dave.pub.json --threshold 2 --passphrase "AlicePass2026!,CharliePass2026!" --in-place
+```
+### 1. M-of-N Post-Quantum Threshold Sealing (2-of-3)
+
 # Generate hybrid KEM keypairs for 3 custodians
 pq-seal keygen alice --passphrase "AlicePass2026!"
 pq-seal keygen bob --passphrase "BobPass2026!"
@@ -144,3 +152,4 @@ Decrypt `.env.pqseal` or verify & decrypt build artifacts in one step:
     keys: ci-deploy.priv.json
     output: .env
     passphrase: ${{ secrets.PQ_SEAL_PASSPHRASE }}
+	```

@@ -1,6 +1,6 @@
 # pq-seal v2 Cryptographic Protocol Specification
 
-- **Status:** Stable (Reference Implementation: v3.0.0)
+- **Status:** Stable (Reference Implementation: v3.5.0)
 - **Protocol Identifier:** `pq-seal-v2`
 - **Primary Goals:** Post-Quantum Hybrid Encryption, Streaming Large-File Support, Passphrase-Protected Keys, and M-of-N Threshold Secret Sharing.
 
@@ -13,7 +13,7 @@
 1. **Data Layer:** Streaming Authenticated Encryption (`AES-256-GCM`) using a random 256-bit Data Encryption Key (`DEK`).
 2. **Threshold Layer (v2.1):** Splitting the `DEK` into `N` shares requiring `M` shares to reconstruct using Shamir's Secret Sharing over $GF(2^8)$.
 3. **Hybrid KEM Layer:** Independently encapsulating each share (or the `DEK` when `M=1, N=1`) to each recipient's hybrid public key (`ML-KEM-768` + `X25519`).
-4. **Identity & Key Protection Layer:** Protecting private keys at rest (`scrypt` + `AES-256-GCM`) and authenticating envelopes via hybrid signatures (`ML-DSA-65` + `Ed25519`, planned for `v2.2`).
+4. **Identity & Key Protection Layer:** Protecting private keys at rest (`scrypt` + `AES-256-GCM`) and authenticating envelopes via hybrid signatures (`ML-DSA-65` + `Ed25519`, `ML-DSA-65+Ed25519`).
 
 > **Important Distinction:** `pq-seal` implements **Threshold Secret Sharing** (splitting and reconstructing a key in memory when `M` participants cooperate), **not** distributed **Threshold Cryptography** (where decryption occurs without ever reconstructing the key on a single machine). The decrypting host must be trusted at the moment of reconstruction.
 
@@ -156,6 +156,20 @@ AAD = "pq-seal-v2:signing-key:scrypt-aes256gcm"
 3. Sign `message` independently with both `Ed25519` and `ML-DSA-65` (NIST FIPS 204).
 4. Verification MUST validate `fileDigest` (using constant-time comparison), `signerId`, **and BOTH** `Ed25519` and `ML-DSA-65`. If either signature fails, verification MUST reject the file.
 
+---
+
+## 8. Value-Only `.env` Format (`pq-seal-env-v2`) & Key Rotation
+
+### 8.1 `.env` Value Sealing
+- Line 1 contains `# pq-seal-env-v2: <base64(HeaderJSON)>` with `headerHash = SHA-256(headerB64)`.
+- Comments, blank lines, and variable names remain plaintext for clean `git diff`.
+- Each variable value is encrypted independently with `AES-256-GCM(DEK, random12ByteIV, value, AAD = headerHash || ":env:" || keyName)` and encoded as:
+  `ENC[PQSL-v2,iv:<b64>,tag:<b64>,ct:<b64>]`
+- Binding `keyName` in the AAD prevents key-swapping attacks between variables.
+
+### 8.2 Zero-Plaintext Key Rotation & Custodian Revocation
+- `rotate` / `rotate-env` authenticates and unwraps the old `DEK` using `M` old custodians, generates a fresh 256-bit `DEK` (and fresh `noncePrefix` for binary streams), re-encrypts chunks/values directly in memory without writing plaintext to disk, and wraps the new `DEK` for the updated recipient set.
+- Atomic temporary-file writes (`rename`) ensure the original file is never corrupted if rotation fails.
 ### In Scope (Protected Against)
 - **Harvest Now, Decrypt Later (HNDL):** Adversaries capturing `.pqseal` files today and attempting decryption with future quantum computers.
 - **Algorithm Failure:** Compromise of either `X25519` or `ML-KEM-768` individually (both must be broken to recover the `DEK`).

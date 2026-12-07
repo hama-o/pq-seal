@@ -1,9 +1,9 @@
-# pq-seal v3.0.0 — Security Self-Audit & Architecture Review
+# pq-seal v3.5.0 — Security Self-Audit & Architecture Review
 
-> **Status:** Internal Security Self-Audit (Not an independent third-party audit).
-> **Scope:** `src/keys.js`, `src/stream.js`, `src/shamir.js`, `src/signatures.js`, `src/cli.js`, `docs/index.html`.
+> **Status:** Internal Security Self-Audit + Automated Static Analysis (Not an independent third-party audit).
+> **Scope:** `src/keys.js`, `src/stream.js`, `src/shamir.js`, `src/signatures.js`, `src/env.js`, `src/rotate.js`, `src/cli.js`, `docs/index.html`, `action.yml`, `.github/workflows/ci.yml`.
 
-## 1. Cryptographic Controls Verification
+## 1. Cryptographic & Security Controls Verification
 
 | Control Area | Implementation | Status |
 | :--- | :--- | :--- |
@@ -13,8 +13,10 @@
 | **Keys at Rest** | Encrypted via `scrypt` (`N=32768, r=8, p=1`, 32-byte salt) + `AES-256-GCM` | Verified |
 | **Streaming AEAD** | 64 KB chunked `AES-256-GCM`; `Nonce = Prefix(7B) \|\| Index(4B) \|\| isFinal(1B)` | Verified (`tests/vectors.test.js`) |
 | **Header Integrity** | `headerHash = SHA-256(Magic \|\| Ver \|\| Len \|\| Header)` bound in every chunk's AAD | Verified |
-| **Truncation & Reordering** | Enforced by `isFinal` flag and monotonic `chunkIndex`; partial output deleted on failure | Verified |
-| **Threshold Recovery** | Shamir's Secret Sharing over $GF(2^8)$ (`0x11b`); duplicate/insufficient shares rejected | Verified (`tests/vectors.test.js`) |
+| **Parser Hardening** | Strict bounds on `HdrLen`, `chunkSize`, `noncePrefix`, and `scrypt` params; atomic writes | Verified (`tests/fuzz.test.js`) |
+| **`.env` Value Sealing** | Value-only `AES-256-GCM` with `headerHash + keyName` AAD (anti key-swap) & linear-time parser | Verified (`tests/env.test.js`) |
+| **Key Rotation** | Zero-plaintext streaming DEK re-encryption & custodian revocation (`rotate` / `rotate-env`) | Verified (`tests/rotate.test.js`) |
+| **Static Analysis (CI)** | GitHub CodeQL (0 alerts): ReDoS-safe `.env` parser, XSS-safe DOM APIs in Web UI, least-privilege CI | Verified (CodeQL) |
 
 ## 2. Known Limitations & Honest Disclosure
 
@@ -26,4 +28,5 @@
 ## 3. Auditor Checklist for Future Independent Review
 - Verify `GF(2^8)` polynomial arithmetic (`0x11b`) and Lagrange interpolation edge cases in `src/shamir.js`.
 - Review `headerHash` binding and `readExact` EOF handling in `src/stream.js`.
-- Audit browser-to-CLI binary interoperability in `docs/index.html` against `SPEC.md`.
+- Verify zero-plaintext DEK rotation and atomic `--in-place` replacement in `src/rotate.js`.
+- Audit browser-to-CLI binary & `.env` interoperability in `docs/index.html` against `SPEC.md`.
