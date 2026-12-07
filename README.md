@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/%40hama-o%2Fpq-seal.svg)](https://www.npmjs.com/package/@hama-o/pq-seal)
 [![Security Tests](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
+[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-pq--seal-blue?logo=github)](https://github.com/marketplace/actions/pq-seal-post-quantum-secret-sealing)
 > **Live Web UI (100% Client-Side):** [Try pq-seal online](https://hama-o.github.io/pq-seal/) | **Protocol Spec:** [SPEC.md](SPEC.md) | **Self-Audit:** [AUDIT.md](AUDIT.md) | **Security Policy:** [SECURITY.md](SECURITY.md)
 
 **Post-Quantum Threshold Secret Sealing & Hybrid File Encryption.**

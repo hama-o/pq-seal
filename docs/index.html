@@ -158,7 +158,23 @@
       </div>
       <div id="decStatus" class="status"></div>
     </section>
+<!-- SECTION 4: .ENV VALUE-ONLY SEALING -->
+    <section class="card">
+      <h2>
+        <span>4. Seal / Unseal .env (Value-Only • Git-Diff Friendly)</span>
+        <button id="btnEnvSample" class="secondary">Load Sample .env</button>
+      </h2>
 
+      <label>Paste or edit .env content (keys & comments stay readable; only values are encrypted):</label>
+      <textarea id="envEditor" rows="7" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:10px;font-family:ui-monospace,monospace;font-size:0.84rem;resize:vertical;" placeholder="DB_PASSWORD=super_secret&#10;API_KEY=sk_live_12345"></textarea>
+
+      <div class="row" style="margin-top:10px;">
+        <button id="btnSealEnv">Seal .env Values (using Section 2 Recipients & M)</button>
+        <button id="btnUnsealEnv" class="secondary">Unseal .env (using Section 3 Custodians)</button>
+        <button id="btnCopyEnv" class="secondary">Copy Output</button>
+      </div>
+      <div id="envStatus" class="status"></div>
+    </section>
     <footer>
       Open-source on <a href="https://github.com/hama-o/pq-seal" target="_blank">GitHub (hama-o/pq-seal)</a> •
       <a href="https://github.com/hama-o/pq-seal/blob/main/SPEC.md" target="_blank">Protocol SPEC.md</a> •
@@ -770,7 +786,178 @@
     };
 
     $('btnDownloadPlain').onclick = () => downloadBlob(recoveredOutput.bytes, recoveredOutput.name);
+// --- .env Value-Only Sealing (pq-seal-env-v2, CLI Compatible) ---
+    const ENV_HEADER_PREFIX = '# pq-seal-env-v2:';
+    const ENC_VALUE_REGEX = /^ENC\[PQSL-v2,iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
 
+    function parseEnvLine(line) {
+      const eqIdx = line.indexOf('=');
+      if (eqIdx === -1) return null;
+      const left = line.slice(0, eqIdx);
+      const leftMatch = /^([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)([ \t]*)$/.exec(left);
+      if (!leftMatch) return null;
+      const right = line.slice(eqIdx + 1);
+      let wsEnd = 0;
+      while (wsEnd < right.length && (right[wsEnd] === ' ' || right[wsEnd] === '\t')) wsEnd++;
+      return {
+        prefix: leftMatch[1],
+        keyName: leftMatch[2],
+        sep: `${leftMatch[3]}=${right.slice(0, wsEnd)}`,
+        rawValue: right.slice(wsEnd),
+      };
+    }
+
+    async function sealEnvBrowser(content, pubKeys, thresholdM) {
+      const n = pubKeys.length;
+      const m = n === 1 ? 1 : thresholdM;
+      if (n > 1 && (m < 2 || m > n)) throw new Error(`Invalid threshold: require 2 <= M <= ${n}.`);
+
+      const dekBytes = crypto.getRandomValues(new Uint8Array(32));
+      let wrappedRecipients;
+      if (n === 1) {
+        wrappedRecipients = [await wrapSecret(dekBytes, pubKeys[0])];
+      } else {
+        const shares = splitSecret(dekBytes, m, n);
+        wrappedRecipients = [];
+        for (let i = 0; i < n; i++) wrappedRecipients.push(await wrapSecret(shares[i], pubKeys[i]));
+      }
+
+      const headerObj = {
+        version: PROTOCOL_VERSION,
+        format: 'pq-seal-env-v2',
+        suite: 'ML-KEM-768+X25519+AES-256-GCM',
+        threshold: { m, n },
+        recipients: wrappedRecipients,
+      };
+      const headerB64 = toB64(encUTF8(JSON.stringify(headerObj)));
+      const headerHash = new Uint8Array(await crypto.subtle.digest('SHA-256', encUTF8(headerB64)));
+      const aesKey = await crypto.subtle.importKey('raw', dekBytes, 'AES-GCM', false, ['encrypt']);
+
+      const outLines = [`${ENV_HEADER_PREFIX} ${headerB64}`];
+      let count = 0;
+      for (const line of content.split(/\r?\n/)) {
+        if (line.trimStart().startsWith(ENV_HEADER_PREFIX)) {
+          throw new Error('Input .env is already sealed.');
+        }
+        const parsed = parseEnvLine(line);
+        if (!parsed) { outLines.push(line); continue; }
+
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const aad = concat(headerHash, encUTF8(`:env:${parsed.keyName}`));
+        const enc = new Uint8Array(await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
+          aesKey,
+          encUTF8(parsed.rawValue)
+        ));
+        const ct = enc.slice(0, -16);
+        const tag = enc.slice(-16);
+        outLines.push(`${parsed.prefix}${parsed.keyName}${parsed.sep}ENC[PQSL-v2,iv:${toB64(iv)},tag:${toB64(tag)},ct:${toB64(ct)}]`);
+        count++;
+      }
+      return { sealedContent: outLines.join('\n'), count, m, n };
+    }
+
+    async function unsealEnvBrowser(sealedContent, unlockedPrivs) {
+      const lines = sealedContent.split(/\r?\n/);
+      const hdrIdx = lines.findIndex((l) => l.startsWith(ENV_HEADER_PREFIX));
+      if (hdrIdx === -1) throw new Error('Missing # pq-seal-env-v2: header.');
+
+      const headerB64 = lines[hdrIdx].slice(ENV_HEADER_PREFIX.length).trim();
+      const headerHash = new Uint8Array(await crypto.subtle.digest('SHA-256', encUTF8(headerB64)));
+      const headerObj = JSON.parse(decUTF8(fromB64(headerB64)));
+      const { m, n } = headerObj.threshold;
+
+      let dekBytes;
+      if (n === 1) {
+        const k = unlockedPrivs[0];
+        const rec = headerObj.recipients.find((r) => r.id === k.id) || headerObj.recipients[0];
+        dekBytes = await unwrapSecret(rec, k);
+      } else {
+        if (unlockedPrivs.length < m) throw new Error(`Requires at least ${m} of ${n} custodians.`);
+        const shares = [];
+        for (const k of unlockedPrivs.slice(0, m)) {
+          const rec = headerObj.recipients.find((r) => r.id === k.id);
+          if (!rec) throw new Error(`Custodian "${k.id}" is not authorized.`);
+          shares.push(await unwrapSecret(rec, k));
+        }
+        dekBytes = combineShares(shares);
+      }
+
+      const aesKey = await crypto.subtle.importKey('raw', dekBytes, 'AES-GCM', false, ['decrypt']);
+      const outLines = [];
+      let count = 0;
+      for (let i = 0; i < lines.length; i++) {
+        if (i === hdrIdx) continue;
+        const parsed = parseEnvLine(lines[i]);
+        if (!parsed) { outLines.push(lines[i]); continue; }
+
+        const encMatch = parsed.rawValue.trim().match(ENC_VALUE_REGEX);
+        if (!encMatch) throw new Error(`Malformed encrypted value for "${parsed.keyName}".`);
+        const iv = fromB64(encMatch[1]);
+        const tag = fromB64(encMatch[2]);
+        const ct = fromB64(encMatch[3]);
+        const aad = concat(headerHash, encUTF8(`:env:${parsed.keyName}`));
+
+        const plain = new Uint8Array(await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv, additionalData: aad, tagLength: 128 },
+          aesKey,
+          concat(ct, tag)
+        ));
+        outLines.push(`${parsed.prefix}${parsed.keyName}${parsed.sep}${decUTF8(plain)}`);
+        count++;
+      }
+      return { plaintextContent: outLines.join('\n'), count, m, n };
+    }
+
+    $('btnEnvSample').onclick = () => {
+      $('envEditor').value =
+        '# Production Secrets\n' +
+        'DATABASE_URL=postgres://admin:QuantumSafe2026!@db.internal:5432/prod\n' +
+        'export STRIPE_SECRET_KEY=sk_live_pq_seal_v35\n';
+      setStatus('envStatus', 'ok', '[+] Loaded sample .env content.');
+    };
+
+    $('btnSealEnv').onclick = async () => {
+      try {
+        const raw = $('envEditor').value;
+        if (!raw.trim()) throw new Error('Paste or load .env content first.');
+        const selectedIds = [...document.querySelectorAll('.enc-rec-cb:checked')].map((el) => el.value);
+        if (selectedIds.length === 0) throw new Error('Select at least 1 recipient in Section 2.');
+        const pubKeys = selectedIds.map((id) => custodians.get(id).publicKey);
+        const m = Number($('thresholdM').value);
+        const res = await sealEnvBrowser(raw, pubKeys, m);
+        $('envEditor').value = res.sealedContent;
+        setStatus('envStatus', 'ok', `[+] Sealed ${res.count} variable(s) (${res.m}-of-${res.n}). Keys & comments preserved.`);
+      } catch (err) {
+        setStatus('envStatus', 'err', `[!] ${err.message}`);
+      }
+    };
+
+    $('btnUnsealEnv').onclick = async () => {
+      try {
+        const sealed = $('envEditor').value;
+        if (!sealed.trim()) throw new Error('Paste a sealed .env first.');
+        const selectedIds = [...document.querySelectorAll('.dec-rec-cb:checked')].map((el) => el.value);
+        if (selectedIds.length === 0) throw new Error('Select at least M custodians in Section 3.');
+        const fallbackPass = $('decPassphrase').value;
+        setStatus('envStatus', 'warn', 'Unlocking scrypt keys & unsealing .env...');
+        const unlocked = [];
+        for (const id of selectedIds) {
+          const c = custodians.get(id);
+          unlocked.push(await unlockPrivateKey(c.privateKey, fallbackPass || c.passphraseHint));
+        }
+        const res = await unsealEnvBrowser(sealed, unlocked);
+        $('envEditor').value = res.plaintextContent;
+        setStatus('envStatus', 'ok', `[+] Unsealed & authenticated ${res.count} variable(s) (${res.m}-of-${res.n}).`);
+      } catch (err) {
+        setStatus('envStatus', 'err', `[!] ${err.message}`);
+      }
+    };
+
+    $('btnCopyEnv').onclick = async () => {
+      await navigator.clipboard.writeText($('envEditor').value);
+      setStatus('envStatus', 'ok', '[+] Copied .env content to clipboard.');
+    };
     renderCustodians();
   </script>
 </body>
