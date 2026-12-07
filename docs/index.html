@@ -476,13 +476,38 @@
       return { plainBytes: concat(...plainParts), chunks: idx, headerObj };
     }
 
-    // --- UI State & Wiring ---
+// --- UI State & Wiring (XSS-safe DOM helpers) ---
     const $ = (id) => document.getElementById(id);
     const custodians = new Map(); // id -> { id, publicKey?, privateKey?, passphraseHint? }
     let currentPlainFile = null;  // { name, bytes }
     let currentSealed = null;     // { name, bytes }
     let decryptInput = null;      // { name, bytes, headerObj }
     let recoveredOutput = null;   // { name, bytes }
+
+    function setStatus(id, cls, text, previewText = '') {
+      const el = $(id);
+      el.replaceChildren();
+      if (!text) return;
+      const span = document.createElement('span');
+      span.className = cls;
+      span.textContent = text;
+      el.appendChild(span);
+      if (previewText) {
+        el.appendChild(document.createElement('br'));
+        const code = document.createElement('code');
+        code.style.color = 'var(--muted)';
+        code.textContent = `Preview: ${previewText}`;
+        el.appendChild(code);
+      }
+    }
+
+    function setDropText(zoneId, label, text) {
+      const p = $(zoneId).querySelector('p');
+      p.replaceChildren();
+      const strong = document.createElement('strong');
+      strong.textContent = label;
+      p.append(strong, text);
+    }
 
     function downloadBlob(bytes, filename, mime = 'application/octet-stream') {
       const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -495,70 +520,102 @@
       const list = $('custodianList');
       const encBox = $('encRecipients');
       const decBox = $('decCustodians');
-      list.innerHTML = ''; encBox.innerHTML = ''; decBox.innerHTML = '';
+      list.replaceChildren(); encBox.replaceChildren(); decBox.replaceChildren();
 
       if (custodians.size === 0) {
-        list.innerHTML = '<div style="color:var(--muted);font-size:0.85rem;">No custodians loaded yet. Click "Quick Setup" or generate a keypair.</div>';
+        const empty = document.createElement('div');
+        empty.style.cssText = 'color:var(--muted);font-size:0.85rem;';
+        empty.textContent = 'No custodians loaded yet. Click "Quick Setup" or generate a keypair.';
+        list.appendChild(empty);
         return;
       }
 
       for (const c of custodians.values()) {
         const card = document.createElement('div');
         card.className = 'custodian';
-        card.innerHTML = `
-          <div class="custodian-head">
-            <strong>${c.id}</strong>
-            <span>${c.publicKey ? '<span class="pill">PUB</span>' : ''}${c.privateKey ? '<span class="pill" style="color:var(--ok)">PRIV (scrypt)</span>' : ''}</span>
-          </div>
-          <div style="color:var(--muted);font-size:0.76rem;">ML-KEM-768 + X25519</div>
-          <div class="custodian-actions">
-            ${c.publicKey ? `<button class="secondary" data-dl-pub="${c.id}">Download .pub.json</button>` : ''}
-            ${c.privateKey ? `<button class="secondary" data-dl-priv="${c.id}">Download .priv.json</button>` : ''}
-            <button class="danger" data-del="${c.id}">Remove</button>
-          </div>`;
+
+        const head = document.createElement('div');
+        head.className = 'custodian-head';
+        const nameEl = document.createElement('strong');
+        nameEl.textContent = c.id;
+        const pills = document.createElement('span');
+        if (c.publicKey) {
+          const p = document.createElement('span');
+          p.className = 'pill';
+          p.textContent = 'PUB';
+          pills.appendChild(p);
+        }
+        if (c.privateKey) {
+          const p = document.createElement('span');
+          p.className = 'pill';
+          p.style.color = 'var(--ok)';
+          p.textContent = 'PRIV (scrypt)';
+          pills.appendChild(p);
+        }
+        head.append(nameEl, pills);
+
+        const sub = document.createElement('div');
+        sub.style.cssText = 'color:var(--muted);font-size:0.76rem;';
+        sub.textContent = 'ML-KEM-768 + X25519';
+
+        const actions = document.createElement('div');
+        actions.className = 'custodian-actions';
+        if (c.publicKey) {
+          const b = document.createElement('button');
+          b.className = 'secondary';
+          b.textContent = 'Download .pub.json';
+          b.onclick = () => downloadBlob(encUTF8(JSON.stringify(c.publicKey, null, 2)), `${c.id}.pub.json`, 'application/json');
+          actions.appendChild(b);
+        }
+        if (c.privateKey) {
+          const b = document.createElement('button');
+          b.className = 'secondary';
+          b.textContent = 'Download .priv.json';
+          b.onclick = () => downloadBlob(encUTF8(JSON.stringify(c.privateKey, null, 2)), `${c.id}.priv.json`, 'application/json');
+          actions.appendChild(b);
+        }
+        const delBtn = document.createElement('button');
+        delBtn.className = 'danger';
+        delBtn.textContent = 'Remove';
+        delBtn.onclick = () => { custodians.delete(c.id); renderCustodians(); };
+        actions.appendChild(delBtn);
+
+        card.append(head, sub, actions);
         list.appendChild(card);
 
         if (c.publicKey) {
           const lbl = document.createElement('label');
           lbl.className = 'check-item';
-          lbl.innerHTML = `<input type="checkbox" class="enc-rec-cb" value="${c.id}" checked /> ${c.id}`;
+          const cb = document.createElement('input');
+          cb.type = 'checkbox'; cb.className = 'enc-rec-cb'; cb.value = c.id; cb.checked = true;
+          lbl.append(cb, ` ${c.id}`);
           encBox.appendChild(lbl);
         }
         if (c.privateKey) {
           const lbl = document.createElement('label');
           lbl.className = 'check-item';
-          lbl.innerHTML = `<input type="checkbox" class="dec-rec-cb" value="${c.id}" /> ${c.id}`;
+          const cb = document.createElement('input');
+          cb.type = 'checkbox'; cb.className = 'dec-rec-cb'; cb.value = c.id;
+          lbl.append(cb, ` ${c.id}`);
           decBox.appendChild(lbl);
         }
       }
-
-      list.querySelectorAll('[data-dl-pub]').forEach((b) => b.onclick = () => {
-        const c = custodians.get(b.dataset.dlPub);
-        downloadBlob(encUTF8(JSON.stringify(c.publicKey, null, 2)), `${c.id}.pub.json`, 'application/json');
-      });
-      list.querySelectorAll('[data-dl-priv]').forEach((b) => b.onclick = () => {
-        const c = custodians.get(b.dataset.dlPriv);
-        downloadBlob(encUTF8(JSON.stringify(c.privateKey, null, 2)), `${c.id}.priv.json`, 'application/json');
-      });
-      list.querySelectorAll('[data-del]').forEach((b) => b.onclick = () => {
-        custodians.delete(b.dataset.del); renderCustodians();
-      });
     }
 
     $('btnAddKey').onclick = async () => {
       const id = $('newKeyId').value.trim();
       const pass = $('newKeyPass').value;
-      if (!id || !pass) return ($('keyStatus').innerHTML = '<span class="err">Enter both Custodian ID and Passphrase.</span>');
-      $('keyStatus').innerHTML = '<span class="warn">Generating hybrid keypair & running scrypt KDF...</span>';
+      if (!id || !pass) return setStatus('keyStatus', 'err', 'Enter both Custodian ID and Passphrase.');
+      setStatus('keyStatus', 'warn', 'Generating hybrid keypair & running scrypt KDF...');
       const t0 = performance.now();
       const { publicKey, privateKey } = await generateHybridKeypair(id, pass);
       custodians.set(id, { id, publicKey, privateKey, passphraseHint: pass });
       renderCustodians();
-      $('keyStatus').innerHTML = `<span class="ok">[+] Generated "${id}" in ${(performance.now() - t0).toFixed(0)} ms.</span>`;
+      setStatus('keyStatus', 'ok', `[+] Generated "${id}" in ${(performance.now() - t0).toFixed(0)} ms.`);
     };
 
     $('btnQuickDemo').onclick = async () => {
-      $('keyStatus').innerHTML = '<span class="warn">Generating 3 demo custodians (alice, bob, charlie)...</span>';
+      setStatus('keyStatus', 'warn', 'Generating 3 demo custodians (alice, bob, charlie)...');
       const t0 = performance.now();
       for (const name of ['alice', 'bob', 'charlie']) {
         const { publicKey, privateKey } = await generateHybridKeypair(name, 'DemoPass2026!');
@@ -566,11 +623,12 @@
       }
       $('thresholdM').value = 2;
       renderCustodians();
-      $('keyStatus').innerHTML = `<span class="ok">[+] Ready! 3 custodians created in ${(performance.now() - t0).toFixed(0)} ms (Passphrase: DemoPass2026!).</span>`;
+      setStatus('keyStatus', 'ok', `[+] Ready! 3 custodians created in ${(performance.now() - t0).toFixed(0)} ms (Passphrase: DemoPass2026!).`);
     };
 
     $('btnImportKey').onclick = () => $('fileKeyImport').click();
     $('fileKeyImport').onchange = async (e) => {
+      let hadError = false;
       for (const f of e.target.files) {
         try {
           const obj = JSON.parse(await f.text());
@@ -580,11 +638,12 @@
           else if (obj.ml_kem768 && obj.x25519) existing.publicKey = obj;
           custodians.set(id, existing);
         } catch (err) {
-          $('keyStatus').innerHTML = `<span class="err">Failed to import ${f.name}: ${err.message}</span>`;
+          hadError = true;
+          setStatus('keyStatus', 'err', `Failed to import ${f.name}: ${err.message}`);
         }
       }
       renderCustodians();
-      $('keyStatus').innerHTML = '<span class="ok">[+] Imported key file(s) successfully.</span>';
+      if (!hadError) setStatus('keyStatus', 'ok', '[+] Imported key file(s) successfully.');
       e.target.value = '';
     };
 
@@ -604,13 +663,13 @@
     setupDrop('dropEnc', 'fileEncInput', async (file) => {
       const bytes = new Uint8Array(await file.arrayBuffer());
       currentPlainFile = { name: file.name, bytes };
-      $('dropEnc').querySelector('p').innerHTML = `<strong>Loaded:</strong> ${file.name} (${bytes.length.toLocaleString()} bytes)`;
+      setDropText('dropEnc', 'Loaded: ', `${file.name} (${bytes.length.toLocaleString()} bytes)`);
     });
 
     $('btnSampleFile').onclick = () => {
       const bytes = encUTF8('MASTER_DB_PASSWORD=QuantumSafe_Threshold_2026!\nAPI_SECRET=sk_live_pq_seal_v23\n');
       currentPlainFile = { name: 'vault.env', bytes };
-      $('dropEnc').querySelector('p').innerHTML = `<strong>Loaded sample:</strong> vault.env (${bytes.length} bytes)`;
+      setDropText('dropEnc', 'Loaded sample: ', `vault.env (${bytes.length} bytes)`);
     };
 
     $('btnEncrypt').onclick = async () => {
@@ -628,9 +687,9 @@
         $('btnDownloadSealed').disabled = false;
         $('btnSendToDecrypt').disabled = false;
         $('btnTamper').disabled = false;
-        $('encStatus').innerHTML = `<span class="ok">[+] Sealed ${currentPlainFile.name} -> ${currentSealed.name} (${sealedBytes.length.toLocaleString()} bytes, ${chunks} chunk(s), ${headerObj.threshold.m}-of-${headerObj.threshold.n}) in ${(performance.now() - t0).toFixed(2)} ms.</span>`;
+        setStatus('encStatus', 'ok', `[+] Sealed ${currentPlainFile.name} -> ${currentSealed.name} (${sealedBytes.length.toLocaleString()} bytes, ${chunks} chunk(s), ${headerObj.threshold.m}-of-${headerObj.threshold.n}) in ${(performance.now() - t0).toFixed(2)} ms.`);
       } catch (err) {
-        $('encStatus').innerHTML = `<span class="err">[!] ${err.message}</span>`;
+        setStatus('encStatus', 'err', `[!] ${err.message}`);
       }
     };
 
@@ -640,17 +699,32 @@
       try {
         const { headerObj } = parsePQSLv2Header(bytes);
         decryptInput = { name, bytes, headerObj };
-        $('dropDec').querySelector('p').innerHTML = `<strong>Loaded archive:</strong> ${name} (${bytes.length.toLocaleString()} bytes)`;
+        setDropText('dropDec', 'Loaded archive: ', `${name} (${bytes.length.toLocaleString()} bytes)`);
+
         const insp = $('headerInspector');
         insp.style.display = 'block';
-        insp.innerHTML =
-          `<strong>PQSL v2 Header Inspector</strong><br>` +
-          `Suite: ${headerObj.suite} | Chunk Size: ${headerObj.chunkSize} B<br>` +
-          `Threshold Policy: <strong>${headerObj.threshold.m} of ${headerObj.threshold.n}</strong> custodians required<br>` +
-          `Authorized Custodians: ${headerObj.recipients.map((r) => `<span class="pill">${r.id}</span>`).join(' ')}`;
-        $('decStatus').innerHTML = '';
+        insp.replaceChildren();
+
+        const title = document.createElement('strong');
+        title.textContent = 'PQSL v2 Header Inspector';
+        const policy = document.createElement('strong');
+        policy.textContent = `${headerObj.threshold.m} of ${headerObj.threshold.n}`;
+
+        insp.append(
+          title, document.createElement('br'),
+          `Suite: ${headerObj.suite} | Chunk Size: ${headerObj.chunkSize} B`, document.createElement('br'),
+          'Threshold Policy: ', policy, ' custodians required', document.createElement('br'),
+          'Authorized Custodians: '
+        );
+        for (const r of headerObj.recipients) {
+          const pill = document.createElement('span');
+          pill.className = 'pill';
+          pill.textContent = r.id;
+          insp.append(pill, ' ');
+        }
+        setStatus('decStatus', '', '');
       } catch (err) {
-        $('decStatus').innerHTML = `<span class="err">[!] ${err.message}</span>`;
+        setStatus('decStatus', 'err', `[!] ${err.message}`);
       }
     }
 
@@ -660,7 +734,7 @@
       if (!currentSealed) return;
       currentSealed.bytes[currentSealed.bytes.length - 1] ^= 0xff;
       loadIntoDecryptor(currentSealed.name, new Uint8Array(currentSealed.bytes));
-      $('encStatus').innerHTML = '<span class="err">[!] Flipped 1 byte in ciphertext! Click "Unseal & Authenticate" below to verify AEAD tamper detection.</span>';
+      setStatus('encStatus', 'err', '[!] Flipped 1 byte in ciphertext! Click "Unseal & Authenticate" below to verify AEAD tamper detection.');
     };
 
     setupDrop('dropDec', 'fileDecInput', async (file) => {
@@ -674,7 +748,7 @@
         if (selectedIds.length === 0) throw new Error('Select at least M custodians to cooperate.');
         const fallbackPass = $('decPassphrase').value;
 
-        $('decStatus').innerHTML = '<span class="warn">Unlocking scrypt private keys & reconstructing secret...</span>';
+        setStatus('decStatus', 'warn', 'Unlocking scrypt private keys & reconstructing secret...');
         const t0 = performance.now();
         const unlocked = [];
         for (const id of selectedIds) {
@@ -687,11 +761,11 @@
         recoveredOutput = { name: outName, bytes: plainBytes };
         $('btnDownloadPlain').disabled = false;
 
-        const preview = plainBytes.length < 400 ? `<br><code style="color:var(--muted)">Preview: ${decUTF8(plainBytes).replace(/</g, '&lt;')}</code>` : '';
-        $('decStatus').innerHTML = `<span class="ok">[+] Unsealed & authenticated (${plainBytes.length.toLocaleString()} bytes, ${chunks} chunk(s), ${headerObj.threshold.m}-of-${headerObj.threshold.n}) in ${(performance.now() - t0).toFixed(0)} ms.</span>${preview}`;
+        const preview = plainBytes.length < 400 ? decUTF8(plainBytes) : '';
+        setStatus('decStatus', 'ok', `[+] Unsealed & authenticated (${plainBytes.length.toLocaleString()} bytes, ${chunks} chunk(s), ${headerObj.threshold.m}-of-${headerObj.threshold.n}) in ${(performance.now() - t0).toFixed(0)} ms.`, preview);
       } catch (err) {
         $('btnDownloadPlain').disabled = true;
-        $('decStatus').innerHTML = `<span class="err">[!] Authentication / Recovery Failed: ${err.message}</span>`;
+        setStatus('decStatus', 'err', `[!] Authentication / Recovery Failed: ${err.message}`);
       }
     };
 
