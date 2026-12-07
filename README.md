@@ -39,7 +39,7 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
 - [x] **v3.0.0:** Finalized `SPEC.md`, adversarial protocol test vectors (`tests/vectors.test.js`), and `AUDIT.md`.
 - [x] **v3.1.0:** Parser hardening (strict bounds for header, chunkSize, `scrypt`), atomic file writes, overwrite guards, and fuzzing (`tests/fuzz.test.js`).
 - [x] **v3.2.0:** Git-diff-friendly `.env` value-only sealing (`seal-env` / `unseal-env`) with key-swap protection, published on npm as `@hama-o/pq-seal`.
-
+- [x] **v3.3.0:** Zero-plaintext streaming key rotation & custodian revocation (`rotate` / `rotate-env` with atomic `--in-place` support).
 ## Installation (npm)
 ```bash
 # Run directly without cloning

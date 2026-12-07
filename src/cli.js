@@ -12,21 +12,27 @@ import {
   verifyFileStream,
   sealEnvFile,
   unsealEnvFile,
+  rotateFileStream,
+  rotateEnvFile,
 } from './crypto.js';
+
+const BOOLEAN_FLAGS = new Set(['in-place', 'help']);
 
 function showHelp() {
   console.log(`
-pq-seal v3.2 — Post-Quantum Threshold Secret Sealing, Hybrid Signatures & .env Encryption
+pq-seal v3.3 — Post-Quantum Threshold Secret Sealing, Key Rotation & .env Encryption
 
 Usage:
-  node src/cli.js keygen <prefix> [--id <name>] [--passphrase <pass>]
-  node src/cli.js keygen-sign <prefix> [--id <name>] [--passphrase <pass>]
-  node src/cli.js encrypt <file> <pubKey1[,pubKey2,...]> <out.pqseal> [--threshold <M>] [--sign <signPriv> --sign-passphrase <pass>]
-  node src/cli.js decrypt <file.pqseal> <privKey1[,privKey2,...]> <out> [--passphrase <p1[,p2,...]>] [--verify <signPub> --sig <file.pqsig>]
-  node src/cli.js seal-env <.env> <pubKey1[,pubKey2,...]> <out.env.pqseal> [--threshold <M>]
-  node src/cli.js unseal-env <in.env.pqseal> <privKey1[,privKey2,...]> <out.env> [--passphrase <p1[,p2,...]>]
-  node src/cli.js sign <file> <signPrivKey> [out.pqsig] [--passphrase <pass>]
-  node src/cli.js verify <file> <sig.pqsig> <signPubKey>
+  pq-seal keygen <prefix> [--id <name>] [--passphrase <pass>]
+  pq-seal keygen-sign <prefix> [--id <name>] [--passphrase <pass>]
+  pq-seal encrypt <file> <pubKey1[,pubKey2,...]> <out.pqseal> [--threshold <M>] [--sign <signPriv> --sign-passphrase <pass>]
+  pq-seal decrypt <file.pqseal> <privKey1[,privKey2,...]> <out> [--passphrase <p1[,p2,...]>] [--verify <signPub> --sig <file.pqsig>]
+  pq-seal rotate <in.pqseal> <oldPrivKeys> <newPubKeys> [out.pqseal] [--threshold <M>] [--passphrase <p1[,p2,...]>] [--in-place]
+  pq-seal seal-env <.env> <pubKey1[,pubKey2,...]> <out.env.pqseal> [--threshold <M>]
+  pq-seal unseal-env <in.env.pqseal> <privKey1[,privKey2,...]> <out.env> [--passphrase <p1[,p2,...]>]
+  pq-seal rotate-env <in.env.pqseal> <oldPrivKeys> <newPubKeys> [out.env.pqseal] [--threshold <M>] [--passphrase <p1[,p2,...]>] [--in-place]
+  pq-seal sign <file> <signPrivKey> [out.pqsig] [--passphrase <pass>]
+  pq-seal verify <file> <sig.pqsig> <signPubKey>
 `);
 }
 
@@ -34,9 +40,14 @@ function parseFlags(rawArgs) {
   const positional = [];
   const flags = {};
   for (let i = 0; i < rawArgs.length; i++) {
-    if (rawArgs[i].startsWith('--') && i + 1 < rawArgs.length) {
-      flags[rawArgs[i].slice(2)] = rawArgs[i + 1];
-      i++;
+    if (rawArgs[i].startsWith('--')) {
+      const name = rawArgs[i].slice(2);
+      if (BOOLEAN_FLAGS.has(name)) {
+        flags[name] = true;
+      } else if (i + 1 < rawArgs.length) {
+        flags[name] = rawArgs[i + 1];
+        i++;
+      }
     } else {
       positional.push(rawArgs[i]);
     }
@@ -79,11 +90,24 @@ async function unlockCustodianKeys(privKeysArg, flags) {
   return unlockedKeys;
 }
 
+function loadPublicKeys(pubKeysArg) {
+  return pubKeysArg
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
+}
+
 async function main() {
   const [, , command, ...rest] = process.argv;
   const { positional, flags } = parseFlags(rest);
 
   try {
+    if (!command || command === '--help' || flags.help) {
+      showHelp();
+      return;
+    }
+
     if (command === 'keygen') {
       const prefix = positional[0] || 'identity';
       const id = flags.id || prefix;
@@ -106,7 +130,7 @@ async function main() {
         showHelp();
         process.exit(1);
       }
-      const pubKeys = pubKeysArg.split(',').map((s) => s.trim()).filter(Boolean).map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
+      const pubKeys = loadPublicKeys(pubKeysArg);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
 
       const res = await encryptFileStream(inputFile, outputFile, pubKeys, { threshold });
@@ -140,13 +164,31 @@ async function main() {
       const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags);
       const res = await decryptFileStream(inputFile, outputFile, unlockedKeys);
       console.log(`[+] Decrypted & verified ${inputFile} (${res.bytesDecrypted} bytes, ${res.chunks} chunks, ${res.threshold.m}-of-${res.threshold.n}) -> ${outputFile}`);
+    } else if (command === 'rotate') {
+      const [inputFile, oldPrivArg, newPubArg, outArg] = positional;
+      const inPlace = Boolean(flags['in-place']);
+      const outputFile = inPlace ? (outArg || inputFile) : outArg;
+      if (!inputFile || !oldPrivArg || !newPubArg || !outputFile) {
+        showHelp();
+        process.exit(1);
+      }
+      const oldUnlocked = await unlockCustodianKeys(oldPrivArg, flags);
+      const newPubKeys = loadPublicKeys(newPubArg);
+      const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
+
+      const res = await rotateFileStream(inputFile, outputFile, oldUnlocked, newPubKeys, { threshold, inPlace });
+      const newIds = newPubKeys.map((k) => k.id).join(', ');
+      console.log(
+        `[+] Rotated ${inputFile} (${res.bytesRotated} bytes, ${res.chunks} chunks) ` +
+        `from ${res.oldThreshold.m}-of-${res.oldThreshold.n} -> ${res.newThreshold.m}-of-${res.newThreshold.n} [${newIds}] -> ${outputFile}`
+      );
     } else if (command === 'seal-env') {
       const [inputFile, pubKeysArg, outputFile] = positional;
       if (!inputFile || !pubKeysArg || !outputFile) {
         showHelp();
         process.exit(1);
       }
-      const pubKeys = pubKeysArg.split(',').map((s) => s.trim()).filter(Boolean).map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
+      const pubKeys = loadPublicKeys(pubKeysArg);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
       const res = await sealEnvFile(inputFile, outputFile, pubKeys, { threshold });
       console.log(`[+] Sealed ${res.encryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n}, git-diff friendly) -> ${outputFile}`);
@@ -159,6 +201,24 @@ async function main() {
       const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags);
       const res = await unsealEnvFile(inputFile, outputFile, unlockedKeys);
       console.log(`[+] Unsealed & verified ${res.decryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n}) -> ${outputFile}`);
+    } else if (command === 'rotate-env') {
+      const [inputFile, oldPrivArg, newPubArg, outArg] = positional;
+      const inPlace = Boolean(flags['in-place']);
+      const outputFile = inPlace ? (outArg || inputFile) : outArg;
+      if (!inputFile || !oldPrivArg || !newPubArg || !outputFile) {
+        showHelp();
+        process.exit(1);
+      }
+      const oldUnlocked = await unlockCustodianKeys(oldPrivArg, flags);
+      const newPubKeys = loadPublicKeys(newPubArg);
+      const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
+
+      const res = await rotateEnvFile(inputFile, outputFile, oldUnlocked, newPubKeys, { threshold, inPlace });
+      const newIds = newPubKeys.map((k) => k.id).join(', ');
+      console.log(
+        `[+] Rotated ${res.rotatedCount} .env keys ` +
+        `from ${res.oldThreshold.m}-of-${res.oldThreshold.n} -> ${res.newThreshold.m}-of-${res.newThreshold.n} [${newIds}] -> ${outputFile}`
+      );
     } else if (command === 'sign') {
       const [inputFile, signPrivFile, outSigFile] = positional;
       if (!inputFile || !signPrivFile) {

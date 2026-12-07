@@ -40,3 +40,8 @@ export {
   sealEnvFile,
   unsealEnvFile,
 } from './env.js';
+export {
+  rotateFileStream,
+  rotateEnvContent,
+  rotateEnvFile,
+} from './rotate.js';
