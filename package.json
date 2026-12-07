@@ -1,0 +1,19 @@
+{
+  "name": "pq-seal",
+  "version": "1.0.0",
+  "description": "Post-Quantum Hybrid File Encryptor (ML-KEM-768 + X25519 + AES-256-GCM)",
+  "type": "module",
+  "main": "src/crypto.js",
+  "bin": {
+    "pq-seal": "./src/cli.js"
+  },
+"scripts": {
+    "test": "node tests/security.test.js",
+    "benchmark": "node tests/benchmark.js"
+  },
+  "keywords": ["post-quantum", "cryptography", "ml-kem", "kyber", "x25519", "aes-gcm", "security"],
+  "license": "MIT",
+  "dependencies": {
+    "@noble/post-quantum": "^0.2.1"
+  }
+}
