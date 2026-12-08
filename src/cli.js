@@ -17,10 +17,12 @@ import {
 } from './crypto.js';
 
 const BOOLEAN_FLAGS = new Set(['in-place', 'help']);
-
+const PKG_VERSION = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+).version;
 function showHelp() {
   console.log(`
-pq-seal v3.3 — Post-Quantum Threshold Secret Sealing, Key Rotation & .env Encryption
+pq-seal v${PKG_VERSION} — Post-Quantum Threshold Secret Sealing, Key Rotation & .env Encryption
 
 Usage:
   pq-seal keygen <prefix> [--id <name>] [--passphrase <pass>]
@@ -103,7 +105,11 @@ async function main() {
   const { positional, flags } = parseFlags(rest);
 
   try {
-    if (!command || command === '--help' || flags.help) {
+   if (command === '--version' || command === '-v') {
+	  console.log(`pq-seal v${PKG_VERSION}`);
+      return;
+    }
+	if (!command || command === '--help' || flags.help) {
       showHelp();
       return;
     }

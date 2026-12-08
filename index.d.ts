@@ -3,6 +3,7 @@ export interface ScryptKdfParams {
   N: number;
   r: number;
   p: number;
+  maxmem?: number;
 }
 
 export interface ThresholdPolicy {
@@ -13,6 +14,11 @@ export interface ThresholdPolicy {
 export interface ThresholdOptions {
   /** Threshold M for M-of-N sealing (defaults to 1 for single recipient, or N for multiple). */
   threshold?: number;
+}
+
+export interface EncryptStreamOptions extends ThresholdOptions {
+  /** Streaming chunk size in bytes (1024..16777216, default 65536). */
+  chunkSize?: number;
 }
 
 export interface RotateOptions extends ThresholdOptions {
@@ -44,8 +50,19 @@ export interface UnlockedPrivateKey {
   ml_kem768: string;
 }
 
+export interface WrappedRecipient {
+  id: string;
+  ephemeralX25519Pub: string;
+  pqCipherText: string;
+  salt: string;
+  iv: string;
+  authTag: string;
+  wrappedSecret: string;
+}
+
 export interface SigningPublicKey {
   version: string;
+  type: 'signing-public-key';
   id: string;
   ed25519: string;
   ml_dsa65: string;
@@ -53,6 +70,7 @@ export interface SigningPublicKey {
 
 export interface EncryptedSigningPrivateKey {
   version: string;
+  type: 'signing-private-key';
   id: string;
   kdf: ScryptKdfParams;
   salt: string;
@@ -70,12 +88,14 @@ export interface UnlockedSigningKey {
 
 export interface SignatureEnvelope {
   version: string;
+  type: 'pq-seal-signature';
   suite: string;
   signerId: string;
+  digestAlg: 'sha256';
   fileSha256: string;
-  ed25519Signature: string;
-  mlDsa65Signature: string;
-  timestamp?: string;
+  ed25519Sig: string;
+  mlDsa65Sig: string;
+  signedAt: string;
 }
 
 export interface EncryptStreamResult {
@@ -126,16 +146,46 @@ export interface UnsealEnvFileResult {
   threshold: ThresholdPolicy;
 }
 
+export interface RotateEnvContentResult {
+  sealedContent: string;
+  rotatedCount: number;
+  oldThreshold: ThresholdPolicy;
+  newThreshold: ThresholdPolicy;
+}
+
 export interface RotateEnvResult {
   rotatedCount: number;
   oldThreshold: ThresholdPolicy;
   newThreshold: ThresholdPolicy;
 }
 
+// --- Protocol Constants ---
 export declare const PROTOCOL_VERSION: string;
 export declare const ENV_HEADER_PREFIX: string;
+export declare const MAGIC: Buffer;
+export declare const FORMAT_VERSION: number;
+export declare const DEFAULT_CHUNK_SIZE: number;
+export declare const MIN_CHUNK_SIZE: number;
+export declare const MAX_CHUNK_SIZE: number;
+export declare const MAX_HEADER_SIZE: number;
+export declare const NONCE_PREFIX_LEN: number;
 
-// --- Keys ---
+// --- Keys & Low-Level Helpers ---
+export declare function assertBase64ByteLength(
+  b64Str: string,
+  expectedLen: number,
+  fieldName: string
+): Buffer;
+
+export declare function validateScryptParams(kdf: ScryptKdfParams): {
+  N: number;
+  r: number;
+  p: number;
+  maxmem: number;
+};
+
+export declare function validateHybridPublicKey(pubKey: HybridPublicKey): void;
+
 export declare function generateHybridKeypair(
   id: string,
   passphrase: string
@@ -146,22 +196,26 @@ export declare function unlockPrivateKey(
   passphrase: string
 ): UnlockedPrivateKey;
 
-export declare function generateSigningKeypair(
-  id: string,
-  passphrase: string
-): { publicKey: SigningPublicKey; privateKey: EncryptedSigningPrivateKey };
+export declare function wrapSecret(
+  secretBytes: Buffer,
+  recipientPubKey: HybridPublicKey
+): WrappedRecipient;
 
-export declare function unlockSigningKey(
-  encryptedSigningKey: EncryptedSigningPrivateKey,
-  passphrase: string
-): UnlockedSigningKey;
+export declare function unwrapSecret(
+  recipientEntry: WrappedRecipient,
+  unlockedPrivateKey: UnlockedPrivateKey
+): Buffer;
+
+// --- Shamir Secret Sharing over GF(2^8) ---
+export declare function splitSecret(secret: Buffer, m: number, n: number): Buffer[];
+export declare function combineShares(shares: Buffer[]): Buffer;
 
 // --- Binary Streaming Encryption & Rotation ---
 export declare function encryptFileStream(
   inputPath: string,
   outputPath: string,
   recipients: HybridPublicKey | HybridPublicKey[],
-  options?: ThresholdOptions
+  options?: EncryptStreamOptions
 ): Promise<EncryptStreamResult>;
 
 export declare function decryptFileStream(
@@ -179,6 +233,18 @@ export declare function rotateFileStream(
 ): Promise<RotateStreamResult>;
 
 // --- Hybrid Signatures (ML-DSA-65 + Ed25519) ---
+export declare function generateSigningKeypair(
+  signerId: string,
+  passphrase: string
+): { publicKey: SigningPublicKey; privateKey: EncryptedSigningPrivateKey };
+
+export declare function unlockSigningKey(
+  encryptedSigningKey: EncryptedSigningPrivateKey,
+  passphrase: string
+): UnlockedSigningKey;
+
+export declare function hashFileStream(filePath: string): Promise<Buffer>;
+
 export declare function signFileStream(
   inputPath: string,
   unlockedSigningKey: UnlockedSigningKey
@@ -214,6 +280,13 @@ export declare function unsealEnvFile(
   outputPath: string,
   unlockedKeys: UnlockedPrivateKey | UnlockedPrivateKey[]
 ): Promise<UnsealEnvFileResult>;
+
+export declare function rotateEnvContent(
+  sealedContent: string,
+  oldUnlockedKeys: UnlockedPrivateKey | UnlockedPrivateKey[],
+  newRecipients: HybridPublicKey | HybridPublicKey[],
+  options?: ThresholdOptions
+): RotateEnvContentResult;
 
 export declare function rotateEnvFile(
   inputPath: string,

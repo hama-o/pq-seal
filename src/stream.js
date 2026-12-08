@@ -134,7 +134,7 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
   try {
     inHandle = await fs.open(inputPath, 'r');
     const { size: fileSize } = await inHandle.stat();
-    outHandle = await fs.open(tempPath, 'w');
+    outHandle = await fs.open(tempPath, 'wx');
 
     await outHandle.write(fullHeader);
 
@@ -292,7 +292,7 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
     }
 
     const encryptedChunkSize = headerObj.chunkSize + AUTH_TAG_LEN;
-    outHandle = await fs.open(tempPath, 'w');
+    outHandle = await fs.open(tempPath, 'wx', 0o600);
 
     let offset = 9 + headerLen;
     let chunkIndex = 0;

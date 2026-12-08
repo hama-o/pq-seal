@@ -1,6 +1,6 @@
 {
   "name": "@hama-o/pq-seal",
-  "version": "3.5.1",
+  "version": "3.6.0",
   "description": "Post-Quantum Threshold Secret Sealing & Hybrid File Encryptor (ML-KEM-768 + X25519 + Shamir M-of-N + ML-DSA-65 + .env)",
   "type": "module",
   "main": "src/crypto.js",
@@ -24,7 +24,7 @@
     "AUDIT.md"
   ],
   "engines": {
-    "node": ">=18.12.0"
+    "node": ">=20.19.0"
   },
   "repository": {
     "type": "git",

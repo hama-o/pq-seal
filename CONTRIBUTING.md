@@ -7,7 +7,7 @@ Thank you for your interest in contributing to `pq-seal`! Cryptographic peer rev
 Please report them privately as described in [SECURITY.md](SECURITY.md).
 
 ## Development Setup
-Requirements: **Node.js >= 18.12.0** (Node.js 20+ recommended).
+Requirements: **Node.js >= 20.19.0** (Node.js 20+ recommended).
 
 ```bash
 git clone https://github.com/hama-o/pq-seal.git

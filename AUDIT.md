@@ -1,4 +1,4 @@
-# pq-seal v3.5.0 — Security Self-Audit & Architecture Review
+# pq-seal v3.6.0 — Security Self-Audit & Architecture Review
 
 > **Status:** Internal Security Self-Audit + Automated Static Analysis (Not an independent third-party audit).
 > **Scope:** `src/keys.js`, `src/stream.js`, `src/shamir.js`, `src/signatures.js`, `src/env.js`, `src/rotate.js`, `src/cli.js`, `docs/index.html`, `action.yml`, `.github/workflows/ci.yml`.
@@ -16,7 +16,8 @@
 | **Parser Hardening** | Strict bounds on `HdrLen`, `chunkSize`, `noncePrefix`, and `scrypt` params; atomic writes | Verified (`tests/fuzz.test.js`) |
 | **`.env` Value Sealing** | Value-only `AES-256-GCM` with `headerHash + keyName` AAD (anti key-swap) & linear-time parser | Verified (`tests/env.test.js`) |
 | **Key Rotation** | Zero-plaintext streaming DEK re-encryption & custodian revocation (`rotate` / `rotate-env`) | Verified (`tests/rotate.test.js`) |
-| **Static Analysis (CI)** | GitHub CodeQL (0 alerts): ReDoS-safe `.env` parser, XSS-safe DOM APIs in Web UI, least-privilege CI | Verified (CodeQL) |
+| **Static Analysis (CI)** | GitHub CodeQL (configured via GitHub repository Default Setup, 0 open alerts): ReDoS-safe `.env` parser, XSS-safe DOM APIs in Web UI, least-privilege CI | Verified (CodeQL) |
+| **Temp File Hardening** | Temp File Hardening wx + 0o600  |
 
 ## 2. Known Limitations & Honest Disclosure
 

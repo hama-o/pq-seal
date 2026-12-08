@@ -265,7 +265,7 @@ export async function sealEnvFile(inputPath, outputPath, recipientsInput, option
   const res = sealEnvContent(content, recipientsInput, options);
   const tempPath = buildTempPath(outputPath);
   try {
-    await fs.writeFile(tempPath, res.sealedContent, 'utf8');
+    await fs.writeFile(tempPath, res.sealedContent, { encoding: 'utf8', flag: 'wx' });
     await fs.rename(tempPath, outputPath);
     return { encryptedCount: res.encryptedCount, threshold: res.threshold };
   } catch (err) {
@@ -280,7 +280,7 @@ export async function unsealEnvFile(inputPath, outputPath, unlockedKeysInput) {
   const res = unsealEnvContent(content, unlockedKeysInput);
   const tempPath = buildTempPath(outputPath);
   try {
-    await fs.writeFile(tempPath, res.plaintextContent, { encoding: 'utf8', mode: 0o600 });
+    await fs.writeFile(tempPath, res.plaintextContent, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     await fs.rename(tempPath, outputPath);
     return { decryptedCount: res.decryptedCount, threshold: res.threshold };
   } catch (err) {

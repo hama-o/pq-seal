@@ -22,7 +22,7 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
    Optional Detached Hybrid Signature (ML-DSA-65 / FIPS 204 + Ed25519)
 ```
 
-## Key Features (v3.5.0)
+## Key Features (v3.6.0)
 - **M-of-N Post-Quantum Threshold Sealing:** Split recovery authority across `N` custodians requiring any `M` to cooperate (`2 <= M <= N <= 255`).
 - **Hybrid Post-Quantum KEM (`ML-KEM-768 + X25519`):** Both classical and post-quantum layers must be broken to compromise any share.
 - **Hybrid Digital Signatures (`ML-DSA-65 + Ed25519`):** Supports **Encrypt-then-Sign** and **Verify-then-Decrypt** with strict AND verification.
@@ -43,6 +43,8 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
 - [x] **v3.3.0:** Zero-plaintext streaming key rotation & custodian revocation (`rotate` / `rotate-env` with atomic `--in-place` support).
 - [x] **v3.4.0:** Official GitHub Action (`hama-o/pq-seal`) published on GitHub Marketplace.
 - [x] **v3.5.0:** Bundled TypeScript definitions (`index.d.ts`), `.env` sealing in Web UI, and CodeQL security hardening.
+- [x] **v3.6.0:** The bundled TypeScript definitions (index.d.ts) have been updated and some version control has been added.  
+
 ## Installation (npm)
 ```bash
 # Run directly without cloning

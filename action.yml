@@ -38,7 +38,7 @@ inputs:
   package-version:
     description: 'Version of @hama-o/pq-seal to run'
     required: false
-    default: '3.3.0'
+    default: '3.6.0'
 
 runs:
   using: 'composite'

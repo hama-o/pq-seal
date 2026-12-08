@@ -9,7 +9,8 @@
 
 | Version | Supported | Status |
 | :--- | :--- | :--- |
-| `v3.5.x` | Yes | Current stable release (recommended) |
+| `v3.6.x` | Yes | Current stable release (recommended) |
+| `v3.5.x` | Upgrade recommended | Current stable release (recommended) |
 | `v3.0.x – v3.4.x` | Upgrade recommended | Superseded by `v3.5.0` (includes ReDoS & Web UI XSS fixes) |
 | `< v3.0.0` | No | End of life |
 

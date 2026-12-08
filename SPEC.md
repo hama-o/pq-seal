@@ -1,6 +1,6 @@
 # pq-seal v2 Cryptographic Protocol Specification
 
-- **Status:** Stable (Reference Implementation: v3.5.0)
+- **Status:** Stable (Reference Implementation: v3.6.0)
 - **Protocol Identifier:** `pq-seal-v2`
 - **Primary Goals:** Post-Quantum Hybrid Encryption, Streaming Large-File Support, Passphrase-Protected Keys, and M-of-N Threshold Secret Sharing.
 
