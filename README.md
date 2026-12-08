@@ -57,7 +57,7 @@ npm install @hama-o/pq-seal
 
 ### Run from Source
 ```bash
-git clone [https://github.com/hama-o/pq-seal.git](https://github.com/hama-o/pq-seal.git)
+git clone https://github.com/hama-o/pq-seal.git
 cd pq-seal
 npm install
 npm test
