@@ -17,6 +17,8 @@ export {
   MAX_CHUNK_SIZE,
   MAX_HEADER_SIZE,
   NONCE_PREFIX_LEN,
+  encryptStream,
+  decryptStream,
   encryptFileStream,
   decryptFileStream,
 } from './stream.js';
@@ -33,6 +35,7 @@ export {
   signFileStream,
   verifyFileStream,
 } from './signatures.js';
+
 export {
   ENV_HEADER_PREFIX,
   sealEnvContent,
@@ -40,8 +43,14 @@ export {
   sealEnvFile,
   unsealEnvFile,
 } from './env.js';
+
 export {
   rotateFileStream,
   rotateEnvContent,
   rotateEnvFile,
 } from './rotate.js';
+
+export {
+  inspectEnvContent,
+  inspectFile,
+} from './inspect.js';

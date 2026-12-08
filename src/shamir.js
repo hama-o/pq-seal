@@ -1,30 +1,49 @@
 import crypto from 'node:crypto';
 
-// Precompute GF(2^8) exponential and logarithm tables using primitive element 0x03
-// and AES irreducible polynomial 0x11b (x^8 + x^4 + x^3 + x + 1).
-const EXP = new Uint8Array(512);
-const LOG = new Uint8Array(256);
-
-(function initGF256() {
-  let x = 1;
-  for (let i = 0; i < 255; i++) {
-    EXP[i] = x;
-    EXP[i + 255] = x;
-    LOG[x] = i;
-    const x2 = (x << 1) ^ (x & 0x80 ? 0x11b : 0);
-    x = (x2 ^ x) & 0xff;
-  }
-})();
-
+/**
+ * Branchless, fixed-iteration multiplication in GF(2^8) using the AES
+ * irreducible polynomial 0x11b (x^8 + x^4 + x^3 + x + 1).
+ *
+ * Eliminates secret-indexed EXP/LOG table lookups to reduce cache-timing leakage.
+ * Note: JavaScript/V8 JIT engines do not guarantee hardware-level constant-time execution.
+ */
 function gfMul(a, b) {
-  if (a === 0 || b === 0) return 0;
-  return EXP[LOG[a] + LOG[b]];
+  let x = a & 0xff;
+  let y = b & 0xff;
+  let p = 0;
+
+  for (let i = 0; i < 8; i++) {
+    const lsbMask = -(y & 1) & 0xff;
+    p ^= x & lsbMask;
+    const hiMask = -((x >> 7) & 1) & 0xff;
+    x = ((x << 1) ^ (0x1b & hiMask)) & 0xff;
+    y >>>= 1;
+  }
+
+  return p & 0xff;
+}
+
+/**
+ * Multiplicative inverse in GF(2^8) via Fermat's Little Theorem: a^(-1) = a^254.
+ * Uses a fixed sequence of 7 squarings and 6 multiplications with no lookup tables.
+ */
+function gfInv(a) {
+  const val = a & 0xff;
+  if (val === 0) {
+    throw new Error('Division by zero in GF(256)');
+  }
+
+  let r = 1;
+  let sq = val;
+  for (let i = 0; i < 7; i++) {
+    sq = gfMul(sq, sq);
+    r = gfMul(r, sq);
+  }
+  return r;
 }
 
 function gfDiv(a, b) {
-  if (b === 0) throw new Error('Division by zero in GF(256)');
-  if (a === 0) return 0;
-  return EXP[LOG[a] + 255 - LOG[b]];
+  return gfMul(a, gfInv(b));
 }
 
 /**

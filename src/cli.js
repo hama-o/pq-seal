@@ -1,95 +1,426 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import fs from 'node:fs';
-import readline from 'node:readline';
+import path from 'node:path';
 import {
   generateHybridKeypair,
   unlockPrivateKey,
+  encryptStream,
+  decryptStream,
   encryptFileStream,
   decryptFileStream,
   generateSigningKeypair,
   unlockSigningKey,
   signFileStream,
   verifyFileStream,
+  sealEnvContent,
+  unsealEnvContent,
   sealEnvFile,
   unsealEnvFile,
   rotateFileStream,
   rotateEnvFile,
+  inspectFile,
 } from './crypto.js';
 
-const BOOLEAN_FLAGS = new Set(['in-place', 'help']);
+const BOOLEAN_FLAGS = new Set(['in-place', 'help', 'version', 'json']);
 const PKG_VERSION = JSON.parse(
   fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')
 ).version;
+
 function showHelp() {
   console.log(`
 pq-seal v${PKG_VERSION} — Post-Quantum Threshold Secret Sealing, Key Rotation & .env Encryption
 
 Usage:
-  pq-seal keygen <prefix> [--id <name>] [--passphrase <pass>]
-  pq-seal keygen-sign <prefix> [--id <name>] [--passphrase <pass>]
-  pq-seal encrypt <file> <pubKey1[,pubKey2,...]> <out.pqseal> [--threshold <M>] [--sign <signPriv> --sign-passphrase <pass>]
-  pq-seal decrypt <file.pqseal> <privKey1[,privKey2,...]> <out> [--passphrase <p1[,p2,...]>] [--verify <signPub> --sig <file.pqsig>]
-  pq-seal rotate <in.pqseal> <oldPrivKeys> <newPubKeys> [out.pqseal] [--threshold <M>] [--passphrase <p1[,p2,...]>] [--in-place]
-  pq-seal seal-env <.env> <pubKey1[,pubKey2,...]> <out.env.pqseal> [--threshold <M>]
-  pq-seal unseal-env <in.env.pqseal> <privKey1[,privKey2,...]> <out.env> [--passphrase <p1[,p2,...]>]
-  pq-seal rotate-env <in.env.pqseal> <oldPrivKeys> <newPubKeys> [out.env.pqseal] [--threshold <M>] [--passphrase <p1[,p2,...]>] [--in-place]
-  pq-seal sign <file> <signPrivKey> [out.pqsig] [--passphrase <pass>]
+  pq-seal keygen <prefix> [--id <name>] [--passphrase-file <file>]
+  pq-seal keygen-sign <prefix> [--id <name>] [--passphrase-file <file>]
+  pq-seal encrypt <file|-> <pubKey1[,pubKey2,...]> <out.pqseal|-> [--threshold <M>] [--sign <signPriv> [--sign-passphrase-file <file>]]
+  pq-seal decrypt <file.pqseal|-> <privKey1[,privKey2,...]> <out|-> [--passphrase-file <f1[,f2,...]>] [--verify <signPub> --sig <file.pqsig>]
+  pq-seal rotate <in.pqseal> <oldPrivKeys> <newPubKeys> [out.pqseal] [--threshold <M>] [--passphrase-file <f1[,f2,...]>] [--in-place]
+  pq-seal seal-env <.env|-> <pubKey1[,pubKey2,...]> <out.env.pqseal|-> [--threshold <M>]
+  pq-seal unseal-env <in.env.pqseal|-> <privKey1[,privKey2,...]> <out.env|-> [--passphrase-file <f1[,f2,...]>]
+  pq-seal rotate-env <in.env.pqseal> <oldPrivKeys> <newPubKeys> [out.env.pqseal] [--threshold <M>] [--passphrase-file <f1[,f2,...]>] [--in-place]
+  pq-seal sign <file> <signPrivKey> [out.pqsig] [--passphrase-file <file>]
   pq-seal verify <file> <sig.pqsig> <signPubKey>
+  pq-seal inspect <file> [--json]
+
+Passphrase input (recommended order):
+  1. Interactive hidden prompt (default when no passphrase option is given)
+  2. --passphrase-file <path> (automation; requires chmod 600 on Unix; strips one trailing newline only)
+  3. PQ_SEAL_PASSPHRASE environment variable (CI environments)
+  4. --passphrase <pass> / --sign-passphrase <pass> (discouraged for sensitive secrets: may leak in shell history/process lists)
+
+Piping (stdin/stdout):
+  Use "-" as input or output in encrypt, decrypt, seal-env, and unseal-env.
+  Status messages are routed to stderr when writing to stdout ("-").
+  When reading input from "-", passphrases must come from --passphrase-file or PQ_SEAL_PASSPHRASE.
+
+Options:
+  -v, --version   Show version
+  -h, --help      Show this help message
 `);
+}
+
+function logInfo(msg, toStderr = false) {
+  if (toStderr) {
+    process.stderr.write(`${msg}\n`);
+  } else {
+    console.log(msg);
+  }
 }
 
 function parseFlags(rawArgs) {
   const positional = [];
   const flags = {};
   for (let i = 0; i < rawArgs.length; i++) {
-    if (rawArgs[i].startsWith('--')) {
-      const name = rawArgs[i].slice(2);
+    const arg = rawArgs[i];
+    if (arg === '-') {
+      positional.push(arg);
+    } else if (arg === '-h') {
+      flags.help = true;
+    } else if (arg === '-v') {
+      flags.version = true;
+    } else if (arg.startsWith('--')) {
+      const name = arg.slice(2);
       if (BOOLEAN_FLAGS.has(name)) {
         flags[name] = true;
-      } else if (i + 1 < rawArgs.length) {
+      } else {
+        if (i + 1 >= rawArgs.length) {
+          throw new Error(`Missing value for flag "--${name}".`);
+        }
         flags[name] = rawArgs[i + 1];
         i++;
       }
     } else {
-      positional.push(rawArgs[i]);
+      positional.push(arg);
     }
   }
   return { positional, flags };
 }
 
-function askPassphrase(promptText) {
+// Incremental non-TTY stdin line reader (never echoes back and supports multiple sequential prompts)
+let stdinBuffer = '';
+let stdinEnded = false;
+let stdinWaiter = null;
+let stdinListenerAttached = false;
+
+function flushPipedStdinWaiter() {
+  if (!stdinWaiter) return;
+  const nlIndex = stdinBuffer.indexOf('\n');
+  if (nlIndex !== -1) {
+    let line = stdinBuffer.slice(0, nlIndex);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    stdinBuffer = stdinBuffer.slice(nlIndex + 1);
+    const { resolve } = stdinWaiter;
+    stdinWaiter = null;
+    if (!stdinEnded) process.stdin.pause();
+    resolve(line);
+  } else if (stdinEnded) {
+    let line = stdinBuffer;
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    stdinBuffer = '';
+    const { resolve } = stdinWaiter;
+    stdinWaiter = null;
+    resolve(line);
+  }
+}
+
+function attachPipedStdinListener() {
+  if (stdinListenerAttached) return;
+  stdinListenerAttached = true;
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => {
+    stdinBuffer += chunk;
+    flushPipedStdinWaiter();
+  });
+  process.stdin.on('end', () => {
+    stdinEnded = true;
+    flushPipedStdinWaiter();
+  });
+}
+
+function readPipedLine() {
+  attachPipedStdinListener();
   return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question(promptText, (answer) => {
-      rl.close();
-      resolve(answer);
+    stdinWaiter = { resolve };
+    if (stdinBuffer.includes('\n') || stdinEnded) {
+      flushPipedStdinWaiter();
+    } else {
+      process.stdin.resume();
+    }
+  });
+}
+
+async function readStdinUtf8() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function writeStdoutUtf8(text) {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(text, 'utf8', (err) => {
+      if (err) reject(err);
+      else resolve();
     });
   });
 }
 
-async function resolveSinglePassphrase(flagValue, promptText) {
-  if (flagValue) return flagValue;
-  if (process.env.PQ_SEAL_PASSPHRASE) return process.env.PQ_SEAL_PASSPHRASE;
+async function writeAtomicTextFile(outputPath, content, mode) {
+  const resolved = path.resolve(outputPath);
+  const tempPath = path.join(
+    path.dirname(resolved),
+    `.${path.basename(resolved)}.tmp-${crypto.randomBytes(6).toString('hex')}`
+  );
+  const writeOpts = mode !== undefined
+    ? { encoding: 'utf8', mode, flag: 'wx' }
+    : { encoding: 'utf8', flag: 'wx' };
+  try {
+    await fs.promises.writeFile(tempPath, content, writeOpts);
+    await fs.promises.rename(tempPath, outputPath);
+  } catch (err) {
+    await fs.promises.unlink(tempPath).catch(() => {});
+    throw err;
+  }
+}
+
+async function writeWithAtomicStream(outputPath, mode, streamFn) {
+  const resolved = path.resolve(outputPath);
+  const tempPath = path.join(
+    path.dirname(resolved),
+    `.${path.basename(resolved)}.tmp-${crypto.randomBytes(6).toString('hex')}`
+  );
+  const streamOpts = mode !== undefined ? { flags: 'wx', mode } : { flags: 'wx' };
+  const ws = fs.createWriteStream(tempPath, streamOpts);
+  const closed = new Promise((resolve, reject) => {
+    ws.once('error', reject);
+    ws.once('close', resolve);
+  });
+  let success = false;
+  try {
+    const res = await streamFn(ws);
+    ws.end();
+    await closed;
+    await fs.promises.rename(tempPath, outputPath);
+    success = true;
+    return res;
+  } finally {
+    if (!success) {
+      ws.destroy();
+      await closed.catch(() => {});
+      await fs.promises.unlink(tempPath).catch(() => {});
+    }
+  }
+}
+
+function askPassphrase(promptText) {
+  if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== 'function') {
+    process.stderr.write(promptText);
+    return readPipedLine();
+  }
+
+  return new Promise((resolve) => {
+    process.stderr.write(promptText);
+    const chars = [];
+    const wasRaw = Boolean(process.stdin.isRaw);
+    process.stdin.setRawMode(true);
+    process.stdin.resume();
+
+    const cleanup = () => {
+      process.stdin.removeListener('data', onData);
+      process.stdin.setRawMode(wasRaw);
+      process.stdin.pause();
+    };
+
+    const onData = (chunk) => {
+      const input = chunk.toString('utf8');
+      if (input.startsWith('\u001b')) return;
+
+      for (const ch of input) {
+        if (ch === '\u0003') {
+          cleanup();
+          process.stderr.write('\n');
+          process.exit(130);
+        }
+        if (ch === '\r' || ch === '\n' || ch === '\u0004') {
+          cleanup();
+          process.stderr.write('\n');
+          resolve(chars.join(''));
+          return;
+        }
+        if (ch === '\u0008' || ch === '\u007f') {
+          if (chars.length > 0) chars.pop();
+          continue;
+        }
+        if (ch >= ' ' || ch.codePointAt(0) > 0x7f) {
+          chars.push(ch);
+        }
+      }
+    };
+
+    process.stdin.on('data', onData);
+  });
+}
+
+function readPassphraseFile(filePath) {
+  if (!filePath || typeof filePath !== 'string') {
+    throw new Error('Passphrase file path cannot be empty.');
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    throw new Error(`Cannot access passphrase file "${filePath}": ${err.code || 'read error'}.`);
+  }
+
+  if (!stat.isFile()) {
+    throw new Error(`Passphrase path "${filePath}" is not a regular file.`);
+  }
+
+  if (process.platform !== 'win32') {
+    const mode = stat.mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+      throw new Error(
+        `Insecure permissions (0${mode.toString(8)}) on passphrase file "${filePath}". ` +
+        `Restrict permissions to owner-only (chmod 600) before using it.`
+      );
+    }
+  }
+
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    throw new Error(`Failed to read passphrase file "${filePath}": ${err.code || 'read error'}.`);
+  }
+
+  // Strip ONLY one trailing newline (\r\n or \n); never trim spaces in passphrases.
+  const passphrase = raw.replace(/\r?\n$/, '');
+  if (passphrase.length === 0) {
+    throw new Error(`Passphrase file "${filePath}" is empty.`);
+  }
+  return passphrase;
+}
+
+async function resolveSinglePassphrase(
+  passFlag,
+  passFileFlag,
+  promptText,
+  passFlagName = '--passphrase',
+  passFileFlagName = '--passphrase-file',
+  stdinInUse = false
+) {
+  if (passFlag !== undefined && passFileFlag !== undefined) {
+    throw new Error(`Cannot specify both ${passFlagName} and ${passFileFlagName}.`);
+  }
+  if (passFileFlag !== undefined) {
+    return readPassphraseFile(passFileFlag);
+  }
+  if (passFlag !== undefined) {
+    return passFlag;
+  }
+  if (process.env.PQ_SEAL_PASSPHRASE) {
+    return process.env.PQ_SEAL_PASSPHRASE;
+  }
+  if (stdinInUse) {
+    throw new Error(
+      `Cannot prompt for passphrase on stdin while reading input from "-". ` +
+      `Use ${passFileFlagName} or PQ_SEAL_PASSPHRASE.`
+    );
+  }
   return askPassphrase(promptText);
 }
 
-async function unlockCustodianKeys(privKeysArg, flags) {
+async function unlockCustodianKeys(privKeysArg, flags, { stdinInUse = false } = {}) {
+  if (flags.passphrase !== undefined && flags['passphrase-file'] !== undefined) {
+    throw new Error('Cannot specify both --passphrase and --passphrase-file.');
+  }
+
   const privKeyPaths = privKeysArg.split(',').map((s) => s.trim()).filter(Boolean);
+  if (privKeyPaths.length === 0) {
+    throw new Error('At least one private key path is required.');
+  }
   const encryptedPrivs = privKeyPaths.map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
-  const flagPasses = flags.passphrase ? flags.passphrase.split(',') : [];
+
+  const flagPassFiles = flags['passphrase-file'] !== undefined
+    ? flags['passphrase-file'].split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
+  if (flags['passphrase-file'] !== undefined && flagPassFiles.length === 0) {
+    throw new Error('Passphrase file path cannot be empty.');
+  }
+  if (flagPassFiles.length > 1 && flagPassFiles.length !== encryptedPrivs.length) {
+    throw new Error(
+      `Expected 1 or ${encryptedPrivs.length} passphrase file(s) for ${encryptedPrivs.length} private key(s), got ${flagPassFiles.length}.`
+    );
+  }
+  const loadedFilePasses = flagPassFiles.map((filePath) => readPassphraseFile(filePath));
+
+  const flagPasses = flags.passphrase !== undefined ? flags.passphrase.split(',') : [];
+  if (flagPasses.length > 1 && flagPasses.length !== encryptedPrivs.length) {
+    throw new Error(
+      `Expected 1 or ${encryptedPrivs.length} passphrase(s) for ${encryptedPrivs.length} private key(s), got ${flagPasses.length}.`
+    );
+  }
+
   const unlockedKeys = [];
 
   for (let i = 0; i < encryptedPrivs.length; i++) {
     const encKey = encryptedPrivs[i];
     const keyLabel = encKey.id || privKeyPaths[i];
-    let pass = flagPasses[i] ?? (flagPasses.length === 1 ? flagPasses[0] : undefined);
-    if (!pass && process.env.PQ_SEAL_PASSPHRASE) pass = process.env.PQ_SEAL_PASSPHRASE;
-    if (!pass) {
+    let pass;
+
+    if (loadedFilePasses.length > 0) {
+      pass = loadedFilePasses.length === 1 ? loadedFilePasses[0] : loadedFilePasses[i];
+    } else if (flagPasses.length > 0) {
+      pass = flagPasses.length === 1 ? flagPasses[0] : flagPasses[i];
+    } else if (process.env.PQ_SEAL_PASSPHRASE) {
+      pass = process.env.PQ_SEAL_PASSPHRASE;
+    } else if (stdinInUse) {
+      throw new Error(
+        `Cannot prompt for passphrase on stdin while reading input from "-". ` +
+        `Use --passphrase-file or PQ_SEAL_PASSPHRASE.`
+      );
+    } else {
       pass = await askPassphrase(`Enter passphrase for custodian "${keyLabel}": `);
     }
+
     unlockedKeys.push(unlockPrivateKey(encKey, pass));
   }
   return unlockedKeys;
+}
+
+function assertKeypairPathsAvailable(pubPath, privPath) {
+  if (fs.existsSync(privPath)) {
+    throw new Error(`Refusing to overwrite existing private key file "${privPath}". Remove or rename it first.`);
+  }
+  if (fs.existsSync(pubPath)) {
+    throw new Error(`Refusing to overwrite existing public key file "${pubPath}". Remove or rename it first.`);
+  }
+}
+
+function writeKeypairFiles(pubPath, pubObj, privPath, privObj) {
+  assertKeypairPathsAvailable(pubPath, privPath);
+  let privWritten = false;
+  try {
+    fs.writeFileSync(privPath, JSON.stringify(privObj, null, 2), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    privWritten = true;
+    fs.writeFileSync(pubPath, JSON.stringify(pubObj, null, 2), { encoding: 'utf8', mode: 0o644, flag: 'wx' });
+  } catch (err) {
+    if (privWritten) {
+      try {
+        fs.unlinkSync(privPath);
+      } catch {
+        // Best-effort cleanup to avoid leaving orphaned key files
+      }
+    }
+    if (err.code === 'EEXIST') {
+      throw new Error(`Refusing to overwrite existing key file "${err.path || privPath}".`);
+    }
+    throw err;
+  }
 }
 
 function loadPublicKeys(pubKeysArg) {
@@ -102,14 +433,23 @@ function loadPublicKeys(pubKeysArg) {
 
 async function main() {
   const [, , command, ...rest] = process.argv;
-  const { positional, flags } = parseFlags(rest);
 
   try {
-   if (command === '--version' || command === '-v') {
-	  console.log(`pq-seal v${PKG_VERSION}`);
+    if (command === '--version' || command === '-v') {
+      console.log(`pq-seal v${PKG_VERSION}`);
       return;
     }
-	if (!command || command === '--help' || flags.help) {
+    if (!command || command === '--help' || command === '-h') {
+      showHelp();
+      return;
+    }
+
+    const { positional, flags } = parseFlags(rest);
+    if (flags.version) {
+      console.log(`pq-seal v${PKG_VERSION}`);
+      return;
+    }
+    if (flags.help) {
       showHelp();
       return;
     }
@@ -117,35 +457,78 @@ async function main() {
     if (command === 'keygen') {
       const prefix = positional[0] || 'identity';
       const id = flags.id || prefix;
-      const passphrase = await resolveSinglePassphrase(flags.passphrase, `Enter passphrase to protect key "${id}": `);
+      const pubPath = `${prefix}.pub.json`;
+      const privPath = `${prefix}.priv.json`;
+      assertKeypairPathsAvailable(pubPath, privPath);
+
+      const passphrase = await resolveSinglePassphrase(
+        flags.passphrase,
+        flags['passphrase-file'],
+        `Enter passphrase to protect key "${id}": `
+      );
       const { publicKey, privateKey } = generateHybridKeypair(id, passphrase);
-      fs.writeFileSync(`${prefix}.pub.json`, JSON.stringify(publicKey, null, 2));
-      fs.writeFileSync(`${prefix}.priv.json`, JSON.stringify(privateKey, null, 2), { mode: 0o600 });
-      console.log(`[+] Generated hybrid KEM keypair (id="${id}"): ${prefix}.pub.json & ${prefix}.priv.json`);
+      writeKeypairFiles(pubPath, publicKey, privPath, privateKey);
+      console.log(`[+] Generated hybrid KEM keypair (id="${id}"): ${pubPath} & ${privPath}`);
     } else if (command === 'keygen-sign') {
       const prefix = positional[0] || 'signer';
       const id = flags.id || prefix;
-      const passphrase = await resolveSinglePassphrase(flags.passphrase, `Enter passphrase to protect signing key "${id}": `);
+      const pubPath = `${prefix}.sign.pub.json`;
+      const privPath = `${prefix}.sign.priv.json`;
+      assertKeypairPathsAvailable(pubPath, privPath);
+
+      const passphrase = await resolveSinglePassphrase(
+        flags.passphrase,
+        flags['passphrase-file'],
+        `Enter passphrase to protect signing key "${id}": `
+      );
       const { publicKey, privateKey } = generateSigningKeypair(id, passphrase);
-      fs.writeFileSync(`${prefix}.sign.pub.json`, JSON.stringify(publicKey, null, 2));
-      fs.writeFileSync(`${prefix}.sign.priv.json`, JSON.stringify(privateKey, null, 2), { mode: 0o600 });
-      console.log(`[+] Generated hybrid signing keypair (ML-DSA-65 + Ed25519, id="${id}"): ${prefix}.sign.pub.json & ${prefix}.sign.priv.json`);
+      writeKeypairFiles(pubPath, publicKey, privPath, privateKey);
+      console.log(`[+] Generated hybrid signing keypair (ML-DSA-65 + Ed25519, id="${id}"): ${pubPath} & ${privPath}`);
     } else if (command === 'encrypt') {
       const [inputFile, pubKeysArg, outputFile] = positional;
       if (!inputFile || !pubKeysArg || !outputFile) {
         showHelp();
         process.exit(1);
       }
+      const fromStdin = inputFile === '-';
+      const toStdout = outputFile === '-';
+      if (toStdout && flags.sign) {
+        throw new Error('Cannot use --sign when writing ciphertext to stdout ("-").');
+      }
+
       const pubKeys = loadPublicKeys(pubKeysArg);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
+      let res;
 
-      const res = await encryptFileStream(inputFile, outputFile, pubKeys, { threshold });
+      if (!fromStdin && !toStdout) {
+        res = await encryptFileStream(inputFile, outputFile, pubKeys, { threshold });
+      } else if (fromStdin && toStdout) {
+        res = await encryptStream(process.stdin, process.stdout, pubKeys, { threshold });
+      } else if (fromStdin) {
+        res = await writeWithAtomicStream(outputFile, undefined, (ws) =>
+          encryptStream(process.stdin, ws, pubKeys, { threshold })
+        );
+      } else {
+        const rs = fs.createReadStream(inputFile);
+        res = await encryptStream(rs, process.stdout, pubKeys, { threshold });
+      }
+
       const ids = pubKeys.map((k) => k.id).join(', ');
-      console.log(`[+] Sealed ${inputFile} (${res.bytesEncrypted} bytes, ${res.chunks} chunks) with ${res.threshold.m}-of-${res.threshold.n} [${ids}] -> ${outputFile}`);
+      logInfo(
+        `[+] Sealed ${inputFile} (${res.bytesEncrypted} bytes, ${res.chunks} chunks) with ${res.threshold.m}-of-${res.threshold.n} [${ids}] -> ${outputFile}`,
+        toStdout
+      );
 
       if (flags.sign) {
         const encSignPriv = JSON.parse(fs.readFileSync(flags.sign, 'utf8'));
-        const signPass = await resolveSinglePassphrase(flags['sign-passphrase'], `Enter passphrase for signing key "${encSignPriv.id}": `);
+        const signPass = await resolveSinglePassphrase(
+          flags['sign-passphrase'],
+          flags['sign-passphrase-file'],
+          `Enter passphrase for signing key "${encSignPriv.id}": `,
+          '--sign-passphrase',
+          '--sign-passphrase-file',
+          fromStdin
+        );
         const unlockedSign = unlockSigningKey(encSignPriv, signPass);
         const sigEnvelope = await signFileStream(outputFile, unlockedSign);
         const sigOut = `${outputFile}.pqsig`;
@@ -158,18 +541,42 @@ async function main() {
         showHelp();
         process.exit(1);
       }
+      const fromStdin = inputFile === '-';
+      const toStdout = outputFile === '-';
+
+      if (fromStdin && flags.verify) {
+        throw new Error('Cannot use --verify when reading ciphertext from stdin ("-").');
+      }
+
       if (flags.verify) {
         const sigPath = flags.sig || `${inputFile}.pqsig`;
         const sigEnvelope = JSON.parse(fs.readFileSync(sigPath, 'utf8'));
         const signPub = JSON.parse(fs.readFileSync(flags.verify, 'utf8'));
         const vRes = await verifyFileStream(inputFile, sigEnvelope, signPub);
         if (!vRes.valid) throw new Error(`Signature verification failed before decryption: ${vRes.reason}`);
-        console.log(`[+] Verified hybrid signature (ML-DSA-65 + Ed25519) from "${vRes.signerId}"`);
+        logInfo(`[+] Verified hybrid signature (ML-DSA-65 + Ed25519) from "${vRes.signerId}"`, toStdout);
       }
 
-      const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags);
-      const res = await decryptFileStream(inputFile, outputFile, unlockedKeys);
-      console.log(`[+] Decrypted & verified ${inputFile} (${res.bytesDecrypted} bytes, ${res.chunks} chunks, ${res.threshold.m}-of-${res.threshold.n}) -> ${outputFile}`);
+      const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags, { stdinInUse: fromStdin });
+      let res;
+
+      if (!fromStdin && !toStdout) {
+        res = await decryptFileStream(inputFile, outputFile, unlockedKeys);
+      } else if (fromStdin && toStdout) {
+        res = await decryptStream(process.stdin, process.stdout, unlockedKeys);
+      } else if (fromStdin) {
+        res = await writeWithAtomicStream(outputFile, 0o600, (ws) =>
+          decryptStream(process.stdin, ws, unlockedKeys)
+        );
+      } else {
+        const rs = fs.createReadStream(inputFile);
+        res = await decryptStream(rs, process.stdout, unlockedKeys);
+      }
+
+      logInfo(
+        `[+] Decrypted & verified ${inputFile} (${res.bytesDecrypted} bytes, ${res.chunks} chunks, ${res.threshold.m}-of-${res.threshold.n}) -> ${outputFile}`,
+        toStdout
+      );
     } else if (command === 'rotate') {
       const [inputFile, oldPrivArg, newPubArg, outArg] = positional;
       const inPlace = Boolean(flags['in-place']);
@@ -194,19 +601,55 @@ async function main() {
         showHelp();
         process.exit(1);
       }
+      const fromStdin = inputFile === '-';
+      const toStdout = outputFile === '-';
       const pubKeys = loadPublicKeys(pubKeysArg);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
-      const res = await sealEnvFile(inputFile, outputFile, pubKeys, { threshold });
-      console.log(`[+] Sealed ${res.encryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n}, git-diff friendly) -> ${outputFile}`);
+
+      let res;
+      if (!fromStdin && !toStdout) {
+        res = await sealEnvFile(inputFile, outputFile, pubKeys, { threshold });
+      } else {
+        const content = fromStdin ? await readStdinUtf8() : await fs.promises.readFile(inputFile, 'utf8');
+        res = sealEnvContent(content, pubKeys, { threshold });
+        if (toStdout) {
+          await writeStdoutUtf8(res.sealedContent);
+        } else {
+          await writeAtomicTextFile(outputFile, res.sealedContent);
+        }
+      }
+
+      logInfo(
+        `[+] Sealed ${res.encryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n}, git-diff friendly) -> ${outputFile}`,
+        toStdout
+      );
     } else if (command === 'unseal-env') {
       const [inputFile, privKeysArg, outputFile] = positional;
       if (!inputFile || !privKeysArg || !outputFile) {
         showHelp();
         process.exit(1);
       }
-      const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags);
-      const res = await unsealEnvFile(inputFile, outputFile, unlockedKeys);
-      console.log(`[+] Unsealed & verified ${res.decryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n}) -> ${outputFile}`);
+      const fromStdin = inputFile === '-';
+      const toStdout = outputFile === '-';
+      const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags, { stdinInUse: fromStdin });
+
+      let res;
+      if (!fromStdin && !toStdout) {
+        res = await unsealEnvFile(inputFile, outputFile, unlockedKeys);
+      } else {
+        const content = fromStdin ? await readStdinUtf8() : await fs.promises.readFile(inputFile, 'utf8');
+        res = unsealEnvContent(content, unlockedKeys);
+        if (toStdout) {
+          await writeStdoutUtf8(res.plaintextContent);
+        } else {
+          await writeAtomicTextFile(outputFile, res.plaintextContent, 0o600);
+        }
+      }
+
+      logInfo(
+        `[+] Unsealed & verified ${res.decryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n}) -> ${outputFile}`,
+        toStdout
+      );
     } else if (command === 'rotate-env') {
       const [inputFile, oldPrivArg, newPubArg, outArg] = positional;
       const inPlace = Boolean(flags['in-place']);
@@ -232,7 +675,11 @@ async function main() {
         process.exit(1);
       }
       const encSignPriv = JSON.parse(fs.readFileSync(signPrivFile, 'utf8'));
-      const pass = await resolveSinglePassphrase(flags.passphrase, `Enter passphrase for signing key "${encSignPriv.id}": `);
+      const pass = await resolveSinglePassphrase(
+        flags.passphrase,
+        flags['passphrase-file'],
+        `Enter passphrase for signing key "${encSignPriv.id}": `
+      );
       const unlockedSign = unlockSigningKey(encSignPriv, pass);
       const sigEnvelope = await signFileStream(inputFile, unlockedSign);
       const outPath = outSigFile || `${inputFile}.pqsig`;
@@ -252,6 +699,36 @@ async function main() {
         process.exit(1);
       }
       console.log(`[+] VALID hybrid signature (ML-DSA-65 + Ed25519) by "${res.signerId}" (SHA-256: ${res.fileSha256})`);
+    } else if (command === 'inspect') {
+      const [inputFile] = positional;
+      if (!inputFile) {
+        showHelp();
+        process.exit(1);
+      }
+      const info = await inspectFile(inputFile);
+      if (flags.json) {
+        console.log(JSON.stringify(info, null, 2));
+      } else {
+        console.log(`Format:        ${info.format}`);
+        console.log(`Protocol:      ${info.version}`);
+        console.log(`Suite:         ${info.suite}`);
+        console.log(`Threshold:     ${info.threshold.m}-of-${info.threshold.n}`);
+        console.log(`Recipients:    ${info.recipients.join(', ')}`);
+        if (info.format === 'pqsl-v2') {
+          console.log(`File Size:     ${info.fileSize} bytes`);
+          console.log(`Header Size:   ${info.headerSize} bytes`);
+          console.log(`Chunk Size:    ${info.chunkSize} bytes (${info.chunks} chunks)`);
+        } else {
+          console.log(`File Size:     ${info.fileSize} bytes`);
+          console.log(`Sealed Keys:   ${info.encryptedKeysCount}`);
+          if (info.unencryptedKeysCount > 0) {
+            console.log(`Unsealed Keys: ${info.unencryptedKeysCount} (warning: unencrypted values present)`);
+          }
+          console.log(`Key Names:     ${info.keyNames.join(', ') || '(none)'}`);
+        }
+        console.log(`Header SHA256: ${info.headerSha256}`);
+        console.log(`Notice:        ${info.notice}`);
+      }
     } else {
       showHelp();
     }

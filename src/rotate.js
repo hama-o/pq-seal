@@ -215,7 +215,7 @@ export async function rotateFileStream(
     const newHeaderHash = crypto.createHash('sha256').update(newFullHeader).digest();
 
     // 4. Stream decrypt -> immediate re-encrypt (zero plaintext on disk)
-    outHandle = await fs.open(tempPath, 'w');
+    outHandle = await fs.open(tempPath, 'wx', 0o600);
     await outHandle.write(newFullHeader);
 
     const encChunkSize = chunkSize + AUTH_TAG_LEN;
@@ -321,7 +321,7 @@ export async function rotateEnvFile(
   const tempPath = buildTempPath(outputPath);
 
   try {
-    await fs.writeFile(tempPath, res.sealedContent, 'utf8');
+    await fs.writeFile(tempPath, res.sealedContent, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     await fs.rename(tempPath, outputPath);
     return {
       rotatedCount: res.rotatedCount,

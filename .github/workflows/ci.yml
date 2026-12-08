@@ -32,24 +32,47 @@ jobs:
         with:
           node-version: '20'
       - run: npm ci
-      - name: Generate test key & sample .env
+      - name: Generate test keys & sample .env
         run: |
-          node src/cli.js keygen ci-test --passphrase "CiTestPass2026!"
+          printf "CiTestPassOld2026!\n" > old.pass
+          printf "CiTestPassNew2026!\n" > new.pass
+          chmod 600 old.pass new.pass
+          node src/cli.js keygen ci-old --passphrase-file old.pass
+          node src/cli.js keygen ci-new --passphrase-file new.pass
           printf "DB_URL=postgres://secret\nAPI_KEY=pq_live_123\n" > sample.env
       - name: Seal .env using pq-seal Action
         uses: ./
         with:
           command: seal-env
           input: sample.env
-          keys: ci-test.pub.json
+          keys: ci-old.pub.json
           output: sample.env.pqseal
-      - name: Unseal .env using pq-seal Action
+          package-version: local
+      - name: Inspect sealed .env using pq-seal Action
+        uses: ./
+        with:
+          command: inspect
+          input: sample.env.pqseal
+          json: 'true'
+          package-version: local
+      - name: Rotate .env in-place using pq-seal Action
+        uses: ./
+        with:
+          command: rotate-env
+          input: sample.env.pqseal
+          keys: ci-old.priv.json
+          new-keys: ci-new.pub.json
+          in-place: 'true'
+          passphrase-file: old.pass
+          package-version: local
+      - name: Unseal rotated .env using pq-seal Action
         uses: ./
         with:
           command: unseal-env
           input: sample.env.pqseal
-          keys: ci-test.priv.json
+          keys: ci-new.priv.json
           output: sample.restored.env
-          passphrase: "CiTestPass2026!"
+          passphrase-file: new.pass
+          package-version: local
       - name: Verify round-trip
         run: diff -u sample.env sample.restored.env

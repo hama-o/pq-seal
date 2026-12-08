@@ -295,3 +295,51 @@ export declare function rotateEnvFile(
   newRecipients: HybridPublicKey | HybridPublicKey[],
   options?: RotateOptions
 ): Promise<RotateEnvResult>;
+// --- Metadata Inspection (Unauthenticated Header Info) ---
+export interface InspectBinaryResult {
+  format: 'pqsl-v2';
+  version: string;
+  suite: string;
+  threshold: ThresholdPolicy;
+  recipients: string[];
+  fileSize: number;
+  headerSize: number;
+  chunkSize: number;
+  chunks: number;
+  headerSha256: string;
+  authenticated: false;
+  notice: string;
+}
+
+export interface InspectEnvResult {
+  format: 'pq-seal-env-v2';
+  version: string;
+  suite: string;
+  threshold: ThresholdPolicy;
+  recipients: string[];
+  fileSize?: number;
+  headerSha256: string;
+  encryptedKeysCount: number;
+  unencryptedKeysCount: number;
+  keyNames: string[];
+  authenticated: false;
+  notice: string;
+}
+
+export type InspectFileResult = InspectBinaryResult | (InspectEnvResult & { fileSize: number });
+
+export declare function inspectEnvContent(sealedContent: string): InspectEnvResult;
+export declare function inspectFile(filePath: string): Promise<InspectFileResult>;
+// --- Generic Stream Encryption / Decryption (stdin/stdout compatible) ---
+export declare function encryptStream(
+  readable: AsyncIterable<Buffer | Uint8Array>,
+  writable: NodeJS.WritableStream,
+  recipients: HybridPublicKey | HybridPublicKey[],
+  options?: EncryptStreamOptions
+): Promise<EncryptStreamResult>;
+
+export declare function decryptStream(
+  readable: AsyncIterable<Buffer | Uint8Array>,
+  writable: NodeJS.WritableStream,
+  unlockedKeys: UnlockedPrivateKey | UnlockedPrivateKey[]
+): Promise<DecryptStreamResult>;

@@ -1,6 +1,6 @@
 {
   "name": "@hama-o/pq-seal",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "description": "Post-Quantum Threshold Secret Sealing & Hybrid File Encryptor (ML-KEM-768 + X25519 + Shamir M-of-N + ML-DSA-65 + .env)",
   "type": "module",
   "main": "src/crypto.js",
@@ -35,12 +35,17 @@
     "url": "https://github.com/hama-o/pq-seal/issues"
   },
   "scripts": {
-    "test": "node tests/security.test.js && node tests/vectors.test.js && node tests/fuzz.test.js && node tests/env.test.js && node tests/rotate.test.js",
+    "test": "node tests/security.test.js && node tests/vectors.test.js && node tests/fuzz.test.js && node tests/env.test.js && node tests/rotate.test.js && node tests/cli.test.js && node tests/shamir.test.js && node tests/inspect.test.js && node tests/stdio.test.js && npm run test:types",
+    "test:inspect": "node tests/inspect.test.js",
+    "test:stdio": "node tests/stdio.test.js",
+    "test:types": "tsc -p tsconfig.types.json",
     "test:security": "node tests/security.test.js",
     "test:vectors": "node tests/vectors.test.js",
     "test:fuzz": "node tests/fuzz.test.js",
     "test:env": "node tests/env.test.js",
     "test:rotate": "node tests/rotate.test.js",
+    "test:cli": "node tests/cli.test.js",
+    "test:shamir": "node tests/shamir.test.js",
     "benchmark": "node tests/benchmark.js",
     "prepublishOnly": "npm test"
   },
@@ -63,5 +68,9 @@
   "license": "MIT",
   "dependencies": {
     "@noble/post-quantum": "^0.7.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
   }
 }

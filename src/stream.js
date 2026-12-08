@@ -59,12 +59,28 @@ async function readExact(handle, length, position) {
   return totalRead === length ? buf : buf.subarray(0, totalRead);
 }
 
-/**
- * Encrypts a file atomically into the pq-seal v2 binary streaming format.
- */
-export async function encryptFileStream(inputPath, outputPath, recipientsInput, options = {}) {
-  assertDistinctPaths(inputPath, outputPath);
+function writeAll(writable, buf) {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => {
+      writable.removeListener('drain', onDrain);
+      reject(err);
+    };
+    const onDrain = () => {
+      writable.removeListener('error', onError);
+      resolve();
+    };
+    writable.once('error', onError);
+    const ok = writable.write(buf);
+    if (ok) {
+      writable.removeListener('error', onError);
+      resolve();
+    } else {
+      writable.once('drain', onDrain);
+    }
+  });
+}
 
+function prepareEncryptionHeader(recipientsInput, options = {}) {
   const chunkSize = options.chunkSize !== undefined ? options.chunkSize : DEFAULT_CHUNK_SIZE;
   validateChunkSize(chunkSize);
 
@@ -96,35 +112,298 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
   const noncePrefix = crypto.randomBytes(NONCE_PREFIX_LEN);
   let wrappedRecipients;
 
+  try {
+    if (n === 1) {
+      wrappedRecipients = [wrapSecret(dek, recipients[0])];
+    } else {
+      const shares = splitSecret(dek, m, n);
+      wrappedRecipients = recipients.map((pubKey, idx) => wrapSecret(shares[idx], pubKey));
+      shares.forEach((s) => s.fill(0));
+    }
+
+    const headerObj = {
+      version: PROTOCOL_VERSION,
+      suite: 'ML-KEM-768+X25519+AES-256-GCM',
+      chunkSize,
+      threshold: { m, n },
+      noncePrefix: noncePrefix.toString('base64'),
+      recipients: wrappedRecipients,
+    };
+
+    const headerBytes = Buffer.from(JSON.stringify(headerObj), 'utf8');
+    if (headerBytes.length > MAX_HEADER_SIZE) {
+      throw new Error(`Serialized header (${headerBytes.length} bytes) exceeds MAX_HEADER_SIZE (${MAX_HEADER_SIZE} bytes).`);
+    }
+
+    const prefix = Buffer.alloc(9);
+    MAGIC.copy(prefix, 0);
+    prefix.writeUInt8(FORMAT_VERSION, 4);
+    prefix.writeUInt32BE(headerBytes.length, 5);
+
+    const fullHeader = Buffer.concat([prefix, headerBytes]);
+    const headerHash = crypto.createHash('sha256').update(fullHeader).digest();
+
+    return { dek, noncePrefix, chunkSize, m, n, fullHeader, headerHash };
+  } catch (err) {
+    dek.fill(0);
+    throw err;
+  }
+}
+
+function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys) {
+  const fullHeader = Buffer.concat([prefix, headerBytes]);
+  const headerHash = crypto.createHash('sha256').update(fullHeader).digest();
+
+  let headerObj;
+  try {
+    headerObj = JSON.parse(headerBytes.toString('utf8'));
+  } catch {
+    throw new Error('Malformed JSON in .pqseal header.');
+  }
+
+  if (!headerObj || headerObj.version !== PROTOCOL_VERSION) {
+    throw new Error(`Unsupported protocol version: ${headerObj?.version}`);
+  }
+
+  validateChunkSize(headerObj.chunkSize);
+  const noncePrefix = assertBase64ByteLength(headerObj.noncePrefix, NONCE_PREFIX_LEN, 'header.noncePrefix');
+
+  if (!Array.isArray(headerObj.recipients) || headerObj.recipients.length === 0 || headerObj.recipients.length > 255) {
+    throw new Error('Invalid recipients list in .pqseal header.');
+  }
+
+  const m = headerObj.threshold?.m ?? 1;
+  const n = headerObj.threshold?.n ?? 1;
+  if (!Number.isInteger(m) || !Number.isInteger(n) || m < 1 || m > n || n !== headerObj.recipients.length) {
+    throw new Error(`Invalid threshold metadata (${m}-of-${n}) in header.`);
+  }
+
+  let dek;
   if (n === 1) {
-    wrappedRecipients = [wrapSecret(dek, recipients[0])];
+    const key = unlockedKeys[0];
+    if (!key) throw new Error('Private key is required.');
+    const recipientEntry =
+      headerObj.recipients.find((r) => r.id === key.id) ||
+      (headerObj.recipients.length === 1 ? headerObj.recipients[0] : null);
+
+    if (!recipientEntry) {
+      throw new Error(`No matching recipient entry found for key id "${key.id}".`);
+    }
+    dek = unwrapSecret(recipientEntry, key);
   } else {
-    const shares = splitSecret(dek, m, n);
-    wrappedRecipients = recipients.map((pubKey, idx) => wrapSecret(shares[idx], pubKey));
+    if (unlockedKeys.length < m) {
+      throw new Error(`Threshold requires at least ${m} of ${n} keys, but only ${unlockedKeys.length} provided.`);
+    }
+
+    const shares = [];
+    const usedKeyIds = new Set();
+
+    for (const key of unlockedKeys.slice(0, m)) {
+      if (!key || usedKeyIds.has(key.id)) {
+        throw new Error(`Duplicate or invalid private key provided for custodian "${key?.id}".`);
+      }
+      usedKeyIds.add(key.id);
+
+      const recipientEntry = headerObj.recipients.find((r) => r.id === key.id);
+      if (!recipientEntry) {
+        throw new Error(`Custodian "${key.id}" is not an authorized recipient of this sealed file.`);
+      }
+
+      const unwrappedShare = unwrapSecret(recipientEntry, key);
+      if (unwrappedShare.length !== 33) {
+        throw new Error(`Invalid share length unwrapped for custodian "${key.id}".`);
+      }
+      shares.push(unwrappedShare);
+    }
+
+    dek = combineShares(shares);
     shares.forEach((s) => s.fill(0));
   }
 
-  const headerObj = {
-    version: PROTOCOL_VERSION,
-    suite: 'ML-KEM-768+X25519+AES-256-GCM',
-    chunkSize,
-    threshold: { m, n },
-    noncePrefix: noncePrefix.toString('base64'),
-    recipients: wrappedRecipients,
-  };
+  return { dek, noncePrefix, chunkSize: headerObj.chunkSize, m, n, headerHash };
+}
 
-  const headerBytes = Buffer.from(JSON.stringify(headerObj), 'utf8');
-  if (headerBytes.length > MAX_HEADER_SIZE) {
-    throw new Error(`Serialized header (${headerBytes.length} bytes) exceeds MAX_HEADER_SIZE (${MAX_HEADER_SIZE} bytes).`);
+/**
+ * Encrypts a Readable stream into a Writable stream using the pq-seal v2 binary format.
+ * Compatible with stdin/stdout piping and byte-identical to encryptFileStream.
+ */
+export async function encryptStream(readable, writable, recipientsInput, options = {}) {
+  const { dek, noncePrefix, chunkSize, m, n, fullHeader, headerHash } =
+    prepareEncryptionHeader(recipientsInput, options);
+
+  try {
+    await writeAll(writable, fullHeader);
+
+    let pending = Buffer.alloc(0);
+    let chunkIndex = 0;
+    let bytesEncrypted = 0;
+
+    for await (const raw of readable) {
+      const piece = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      if (piece.length === 0) continue;
+      pending = pending.length === 0 ? piece : Buffer.concat([pending, piece]);
+
+      // Keep strictly > chunkSize before flushing so we always know isFinal accurately
+      while (pending.length > chunkSize) {
+        const block = pending.subarray(0, chunkSize);
+        pending = pending.subarray(chunkSize);
+
+        const nonce = buildNonce(noncePrefix, chunkIndex, false);
+        const aad = buildChunkAAD(headerHash, chunkIndex, false);
+        const cipher = crypto.createCipheriv('aes-256-gcm', dek, nonce);
+        cipher.setAAD(aad);
+
+        const encrypted = Buffer.concat([cipher.update(block), cipher.final(), cipher.getAuthTag()]);
+        await writeAll(writable, encrypted);
+        bytesEncrypted += block.length;
+        chunkIndex++;
+      }
+    }
+
+    // Flush final chunk (handles empty input, partial final chunk, and exact chunkSize multiples)
+    const finalNonce = buildNonce(noncePrefix, chunkIndex, true);
+    const finalAad = buildChunkAAD(headerHash, chunkIndex, true);
+    const finalCipher = crypto.createCipheriv('aes-256-gcm', dek, finalNonce);
+    finalCipher.setAAD(finalAad);
+
+    const finalEncrypted = pending.length > 0
+      ? Buffer.concat([finalCipher.update(pending), finalCipher.final(), finalCipher.getAuthTag()])
+      : (finalCipher.final(), finalCipher.getAuthTag());
+
+    await writeAll(writable, finalEncrypted);
+    bytesEncrypted += pending.length;
+    chunkIndex++;
+
+    return { bytesEncrypted, chunks: chunkIndex, threshold: { m, n } };
+  } finally {
+    dek.fill(0);
+  }
+}
+
+/**
+ * Decrypts and authenticates a pq-seal v2 binary Readable stream into a Writable stream.
+ *
+ * Security note: When streaming directly to stdout, each chunk is authenticated before
+ * being written, but earlier chunks are emitted before later chunks are verified.
+ * For all-or-nothing atomic delivery, decrypt to a file path instead of stdout.
+ */
+export async function decryptStream(readable, writable, unlockedKeysInput) {
+  const unlockedKeys = Array.isArray(unlockedKeysInput) ? unlockedKeysInput : [unlockedKeysInput];
+  const iterator = readable[Symbol.asyncIterator]();
+  let buf = Buffer.alloc(0);
+  let eof = false;
+  let dek;
+
+  async function fillTo(minBytes) {
+    while (!eof && buf.length < minBytes) {
+      const { value, done } = await iterator.next();
+      if (done) {
+        eof = true;
+        break;
+      }
+      const piece = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      if (piece.length > 0) {
+        buf = buf.length === 0 ? piece : Buffer.concat([buf, piece]);
+      }
+    }
   }
 
-  const prefix = Buffer.alloc(9);
-  MAGIC.copy(prefix, 0);
-  prefix.writeUInt8(FORMAT_VERSION, 4);
-  prefix.writeUInt32BE(headerBytes.length, 5);
+  try {
+    await fillTo(9);
+    if (buf.length < 9) {
+      throw new Error('Invalid or truncated .pqseal stream.');
+    }
 
-  const fullHeader = Buffer.concat([prefix, headerBytes]);
-  const headerHash = crypto.createHash('sha256').update(fullHeader).digest();
+    const prefix = buf.subarray(0, 9);
+    buf = buf.subarray(9);
+
+    if (!prefix.subarray(0, 4).equals(MAGIC)) {
+      throw new Error('Invalid file format: missing PQSL magic header.');
+    }
+    const version = prefix.readUInt8(4);
+    if (version !== FORMAT_VERSION) {
+      throw new Error(`Unsupported .pqseal binary version: ${version}`);
+    }
+
+    const headerLen = prefix.readUInt32BE(5);
+    if (headerLen === 0 || headerLen > MAX_HEADER_SIZE) {
+      throw new Error(`Header length (${headerLen} bytes) exceeds safe bounds [1..${MAX_HEADER_SIZE}].`);
+    }
+
+    await fillTo(headerLen);
+    if (buf.length < headerLen) {
+      throw new Error('Corrupted header length or truncated stream.');
+    }
+
+    const headerBytes = buf.subarray(0, headerLen);
+    buf = buf.subarray(headerLen);
+
+    const parsed = parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys);
+    dek = parsed.dek;
+    const { noncePrefix, chunkSize, m, n, headerHash } = parsed;
+    const encryptedChunkSize = chunkSize + AUTH_TAG_LEN;
+
+    let chunkIndex = 0;
+    let totalPlainBytes = 0;
+
+    while (true) {
+      // Need at least encryptedChunkSize + 1 bytes to know whether another chunk follows
+      await fillTo(encryptedChunkSize + 1);
+
+      if (buf.length > encryptedChunkSize) {
+        const encChunk = buf.subarray(0, encryptedChunkSize);
+        buf = buf.subarray(encryptedChunkSize);
+
+        const ciphertext = encChunk.subarray(0, encChunk.length - AUTH_TAG_LEN);
+        const authTag = encChunk.subarray(encChunk.length - AUTH_TAG_LEN);
+
+        const decipher = crypto.createDecipheriv('aes-256-gcm', dek, buildNonce(noncePrefix, chunkIndex, false));
+        decipher.setAAD(buildChunkAAD(headerHash, chunkIndex, false));
+        decipher.setAuthTag(authTag);
+
+        const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+        if (plaintext.length > 0) {
+          await writeAll(writable, plaintext);
+          totalPlainBytes += plaintext.length;
+        }
+        chunkIndex++;
+      } else {
+        // EOF reached: remaining buffer must be the final chunk (>= AUTH_TAG_LEN)
+        if (buf.length < AUTH_TAG_LEN) {
+          throw new Error('Truncated ciphertext chunk detected.');
+        }
+
+        const ciphertext = buf.subarray(0, buf.length - AUTH_TAG_LEN);
+        const authTag = buf.subarray(buf.length - AUTH_TAG_LEN);
+
+        const decipher = crypto.createDecipheriv('aes-256-gcm', dek, buildNonce(noncePrefix, chunkIndex, true));
+        decipher.setAAD(buildChunkAAD(headerHash, chunkIndex, true));
+        decipher.setAuthTag(authTag);
+
+        const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+        if (plaintext.length > 0) {
+          await writeAll(writable, plaintext);
+          totalPlainBytes += plaintext.length;
+        }
+        chunkIndex++;
+        break;
+      }
+    }
+
+    return { bytesDecrypted: totalPlainBytes, chunks: chunkIndex, threshold: { m, n } };
+  } finally {
+    if (dek) dek.fill(0);
+  }
+}
+
+/**
+ * Encrypts a file atomically into the pq-seal v2 binary streaming format.
+ */
+export async function encryptFileStream(inputPath, outputPath, recipientsInput, options = {}) {
+  assertDistinctPaths(inputPath, outputPath);
+
+  const { dek, noncePrefix, chunkSize, m, n, fullHeader, headerHash } =
+    prepareEncryptionHeader(recipientsInput, options);
 
   const tempPath = buildTempPath(outputPath);
   let inHandle;
@@ -223,75 +502,11 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
     }
 
     const headerBytes = await readExact(inHandle, headerLen, 9);
-    const fullHeader = Buffer.concat([prefix, headerBytes]);
-    const headerHash = crypto.createHash('sha256').update(fullHeader).digest();
+    const parsed = parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys);
+    dek = parsed.dek;
+    const { noncePrefix, chunkSize, m, n, headerHash } = parsed;
 
-    let headerObj;
-    try {
-      headerObj = JSON.parse(headerBytes.toString('utf8'));
-    } catch {
-      throw new Error('Malformed JSON in .pqseal header.');
-    }
-
-    if (!headerObj || headerObj.version !== PROTOCOL_VERSION) {
-      throw new Error(`Unsupported protocol version: ${headerObj?.version}`);
-    }
-
-    validateChunkSize(headerObj.chunkSize);
-    const noncePrefix = assertBase64ByteLength(headerObj.noncePrefix, NONCE_PREFIX_LEN, 'header.noncePrefix');
-
-    if (!Array.isArray(headerObj.recipients) || headerObj.recipients.length === 0 || headerObj.recipients.length > 255) {
-      throw new Error('Invalid recipients list in .pqseal header.');
-    }
-
-    const m = headerObj.threshold?.m ?? 1;
-    const n = headerObj.threshold?.n ?? 1;
-    if (!Number.isInteger(m) || !Number.isInteger(n) || m < 1 || m > n || n !== headerObj.recipients.length) {
-      throw new Error(`Invalid threshold metadata (${m}-of-${n}) in header.`);
-    }
-
-    if (n === 1) {
-      const key = unlockedKeys[0];
-      if (!key) throw new Error('Private key is required.');
-      const recipientEntry =
-        headerObj.recipients.find((r) => r.id === key.id) ||
-        (headerObj.recipients.length === 1 ? headerObj.recipients[0] : null);
-
-      if (!recipientEntry) {
-        throw new Error(`No matching recipient entry found for key id "${key.id}".`);
-      }
-      dek = unwrapSecret(recipientEntry, key);
-    } else {
-      if (unlockedKeys.length < m) {
-        throw new Error(`Threshold requires at least ${m} of ${n} keys, but only ${unlockedKeys.length} provided.`);
-      }
-
-      const shares = [];
-      const usedKeyIds = new Set();
-
-      for (const key of unlockedKeys.slice(0, m)) {
-        if (!key || usedKeyIds.has(key.id)) {
-          throw new Error(`Duplicate or invalid private key provided for custodian "${key?.id}".`);
-        }
-        usedKeyIds.add(key.id);
-
-        const recipientEntry = headerObj.recipients.find((r) => r.id === key.id);
-        if (!recipientEntry) {
-          throw new Error(`Custodian "${key.id}" is not an authorized recipient of this sealed file.`);
-        }
-
-        const unwrappedShare = unwrapSecret(recipientEntry, key);
-        if (unwrappedShare.length !== 33) {
-          throw new Error(`Invalid share length unwrapped for custodian "${key.id}".`);
-        }
-        shares.push(unwrappedShare);
-      }
-
-      dek = combineShares(shares);
-      shares.forEach((s) => s.fill(0));
-    }
-
-    const encryptedChunkSize = headerObj.chunkSize + AUTH_TAG_LEN;
+    const encryptedChunkSize = chunkSize + AUTH_TAG_LEN;
     outHandle = await fs.open(tempPath, 'wx', 0o600);
 
     let offset = 9 + headerLen;
