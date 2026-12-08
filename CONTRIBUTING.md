@@ -10,7 +10,7 @@ Please report them privately as described in [SECURITY.md](SECURITY.md).
 Requirements: **Node.js >= 18.12.0** (Node.js 20+ recommended).
 
 ```bash
-git clone [https://github.com/hama-o/pq-seal.git](https://github.com/hama-o/pq-seal.git)
+git clone https://github.com/hama-o/pq-seal.git
 cd pq-seal
 npm install
 npm test
