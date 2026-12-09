@@ -297,7 +297,7 @@ export declare function rotateEnvFile(
 ): Promise<RotateEnvResult>;
 // --- Metadata Inspection (Unauthenticated Header Info) ---
 export interface InspectBinaryResult {
-  format: 'pqsl-v2';
+  format: 'pqsl-v3' | 'pqsl-v2';
   version: string;
   suite: string;
   threshold: ThresholdPolicy;
@@ -312,7 +312,7 @@ export interface InspectBinaryResult {
 }
 
 export interface InspectEnvResult {
-  format: 'pq-seal-env-v2';
+  format: 'pq-seal-env-v3' | 'pq-seal-env-v2';
   version: string;
   suite: string;
   threshold: ThresholdPolicy;
@@ -322,6 +322,8 @@ export interface InspectEnvResult {
   encryptedKeysCount: number;
   unencryptedKeysCount: number;
   keyNames: string[];
+  expectedKeysCount: number | null;
+  unrecognizedLinesCount: number;
   authenticated: false;
   notice: string;
 }

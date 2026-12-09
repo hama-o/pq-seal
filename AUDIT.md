@@ -1,40 +1,58 @@
-# pq-seal v3.7.0 — Security Self-Audit & Architecture Review
+# pq-seal v3.8.0 — Security Self-Audit, Findings & Architecture Review
 
-> **Status:** Internal Security Self-Audit + Automated Static Analysis (Not an independent third-party audit).
-> **Scope:** `src/keys.js`, `src/stream.js`, `src/shamir.js`, `src/signatures.js`, `src/env.js`, `src/rotate.js`, `src/inspect.js`, `src/cli.js`, `docs/index.html`, `action.yml`, `.github/workflows/ci.yml`.
+> **Status:** Internal Security Self-Audit + Adversarial Review + Automated Static Analysis (Not an independent third-party cryptographic audit).
+> **Protocol:** `pq-seal-v3` (with backward-compatible read/decrypt/verify support for legacy `pq-seal-v2`).
+> **Scope:** `src/keys.js`, `src/stream.js`, `src/shamir.js`, `src/signatures.js`, `src/env.js`, `src/rotate.js`, `src/inspect.js`, `src/cli.js`, `docs/index.html`, `docs/vendor/noble-bundle.js`, `action.yml`, `.github/workflows/ci.yml`.
 
 ## 1. Cryptographic & Security Controls Verification
 
 | Control Area | Implementation | Status |
 | :--- | :--- | :--- |
-| **Hybrid KEM** | `ML-KEM-768` (NIST FIPS 203) + `X25519` combined via `HKDF-SHA256` with 32-byte random salt | Verified (`tests/security.test.js`) |
-| **Hybrid Signatures** | `ML-DSA-65` (NIST FIPS 204) + `Ed25519` with strict AND verification & domain separation | Verified (`tests/security.test.js`) |
-| **Key Separation** | Distinct keypairs and AAD domains for KEM (`*.priv.json`) vs. Signatures (`*.sign.priv.json`) | Verified |
+| **Hybrid KEM Combiner (`v3`)** | `ML-KEM-768` (FIPS 203) + `X25519` combined via `HKDF-SHA256` with X-Wing-style transcript binding (`SHA-256(ephX25519Pub \|\| recX25519Pub \|\| pqCipherText \|\| recMlKemPub)`) + recipient ID | Verified (`tests/security.test.js`, `tests/vectors.test.js`) |
+| **Share Context Binding (`v3`)** | Non-circular header context (`version`, `suite`, `threshold`, `chunkSize`/`noncePrefix` or `keyCount`) bound into per-recipient share wrapping AAD | Verified (`tests/vectors.test.js`, `tests/env.test.js`) |
+| **Hybrid Signatures (`v3`)** | `ML-DSA-65` (FIPS 204) + `Ed25519` with strict AND verification, mandatory `signerId` matching, and authenticated `signedAt` timestamp | Verified (`tests/security.test.js`, `tests/vectors.test.js`) |
+| **Key Separation** | Distinct keypairs and versioned AAD domains for KEM (`*.priv.json`) vs. Signatures (`*.sign.priv.json`) | Verified |
 | **Keys at Rest** | Encrypted via `scrypt` (`N=32768, r=8, p=1`, 32-byte salt) + `AES-256-GCM`; `keygen` enforces `wx` + `0o600` | Verified (`tests/cli.test.js`) |
-| **Streaming AEAD** | 64 KB chunked `AES-256-GCM`; `Nonce = Prefix(7B) \|\| Index(4B) \|\| isFinal(1B)` | Verified (`tests/vectors.test.js`, `tests/stdio.test.js`) |
-| **Header Integrity** | `headerHash = SHA-256(Magic \|\| Ver \|\| Len \|\| Header)` bound in every chunk's AAD | Verified |
-| **Parser Hardening** | Strict bounds on `HdrLen`, `chunkSize`, `noncePrefix`, and `scrypt` params; atomic writes | Verified (`tests/fuzz.test.js`) |
-| **Temp File Hardening** | Exclusive creation (`wx`) + `0o600` mode on temporary decrypted and rotated files (`stream.js`, `env.js`, `rotate.js`) | Verified (`tests/cli.test.js`, `tests/rotate.test.js`) |
+| **Streaming AEAD** | 64 KB chunked `AES-256-GCM`; `Nonce = Prefix(7B) \|\| Index(4B) \|\| isFinal(1B)`; `headerHash` bound in every chunk's AAD | Verified (`tests/vectors.test.js`, `tests/stdio.test.js`) |
+| **Parser Hardening** | Strict bounds on `HdrLen`, `chunkSize`, `noncePrefix`, and `scrypt` params; atomic temp-file writes | Verified (`tests/fuzz.test.js`) |
+| **Fail-Closed `.env` Sealing** | Rejects multiline/unclosed-quote values (e.g., PEM blocks), non-assignment line injection, and duplicate keys; binds `keyName` in GCM AAD and authenticates `keyCount` in header to detect silent deletion | Verified (`tests/env.test.js`) |
+| **Unified Inspector & CLI Sanitization** | `src/inspect.js` shares the parser from `src/env.js`, flags unrecognized/leaked lines, and `src/cli.js` strips ANSI/control escape sequences from untrusted headers before printing | Verified (`tests/inspect.test.js`, `tests/env.test.js`) |
+| **Rotation Durability** | Zero-plaintext streaming DEK re-encryption with `wx` + `0o600` temp files, `fsync` before atomic `rename`, and detached `.pqsig` invalidation warnings | Verified (`tests/rotate.test.js`) |
+| **Shamir `GF(2^8)`** | Branchless, fixed-iteration `GF(2^8)` multiplication and inversion without `EXP`/`LOG` lookup tables | Verified (`tests/shamir.test.js`) |
+| **Web UI Supply Chain** | All `@noble/*` dependencies bundled locally into `docs/vendor/noble-bundle.js` via `esbuild`; zero external CDN imports; strict `Content-Security-Policy` (`connect-src 'none'`) | Verified (`docs/index.html`) |
 | **CLI Passphrase Hardening** | Hidden TTY prompt, `--passphrase-file` (`chmod 600` check on Unix, single trailing newline stripped, no secret leakage in errors) | Verified (`tests/cli.test.js`) |
-| **Shamir `GF(2^8)`** | Branchless, fixed-iteration `GF(2^8)` multiplication/inversion without `EXP`/`LOG` lookup tables | Verified (`tests/shamir.test.js`) |
-| **`.env` Value Sealing** | Value-only `AES-256-GCM` with `headerHash + keyName` AAD (anti key-swap) & linear-time parser | Verified (`tests/env.test.js`) |
-| **Key Rotation** | Zero-plaintext streaming DEK re-encryption & custodian revocation (`rotate` / `rotate-env`) | Verified (`tests/rotate.test.js`) |
-| **Metadata Inspection** | Unauthenticated header inspection (`inspect`) exposing non-secret metadata only | Verified (`tests/inspect.test.js`) |
-| **Type Verification** | Automated TypeScript API verification (`tsc --noEmit` on `tests/types.test.ts`) in CI | Verified (`npm run test:types`) |
-| **Static Analysis (CI)** | GitHub CodeQL (Default Setup, 0 open alerts): ReDoS-safe `.env` parser, XSS-safe DOM APIs in Web UI, least-privilege CI | Verified (CodeQL) |
+| **Type & Static Analysis (CI)** | Automated `tsc --noEmit` (`tests/types.test.ts`) + GitHub CodeQL (0 open alerts) | Verified (CI / CodeQL) |
 
-## 2. Known Limitations & Honest Disclosure
+## 2. Security Review Findings & Remediations History
+
+The following issues were identified through adversarial self-testing, external code reviews, and static analysis, and have been remediated:
+
+| ID | Severity | Finding | Remediation | Fixed In |
+| :--- | :--- | :--- | :--- | :--- |
+| **F-01** | High | **`.env` multiline plaintext leak, silent deletion & line injection:** Non-matching lines (such as multiline PEM blocks or injected syntax) passed through unencrypted, and deleting a variable went undetected. | Rewrote `src/env.js` (and Web UI `.env`) as a fail-closed parser rejecting multiline/unclosed quotes, duplicate keys, and non-assignment lines; added authenticated `keyCount` verification in the header and adversarial tests. | `v3.8.0` |
+| **F-02** | High | **Web UI third-party CDN supply-chain risk:** `docs/index.html` dynamically imported `@noble/*` from `esm.sh` without SRI or local copies. | Bundled all `@noble/*` modules locally into `docs/vendor/noble-bundle.js` via `esbuild`, removed all external imports, and added a strict `Content-Security-Policy`. | `v3.8.0` |
+| **F-03** | Medium | **Weak Hybrid KEM combiner binding:** `pq-seal-v2` HKDF `info` bound only `recipientId`, omitting ephemeral/recipient public keys and ML-KEM ciphertext. | Upgraded protocol to `pq-seal-v3` with X-Wing-style transcript hashing in HKDF `info` and non-circular header context binding in share AAD (retaining `v2` read compatibility). | `v3.8.0` |
+| **F-04** | Medium | **False reassurance in `inspect` & ANSI terminal injection:** Duplicated `.env` parser ignored leaked PEM lines (`unencryptedKeysCount: 0`), and untrusted recipient IDs printed raw ANSI escape codes to the terminal. | Unified parser between `src/env.js` and `src/inspect.js`, added `unrecognizedLinesCount`, and added ANSI/control-character sanitization in `src/cli.js`. | `v3.8.0` |
+| **F-05** | Low | **Missing `fsync` on `--in-place` rotation & silent `.pqsig` invalidation:** Power loss during atomic rename could risk durability on some filesystems, and existing `.pqsig` files became invalid without warning. | Added `outHandle.sync()` (`fsync`) before `rename` in `src/rotate.js` and `src/stream.js`, plus automatic `.pqsig` invalidation warnings in `src/cli.js`. | `v3.8.0` |
+| **F-06** | Low | **Unsigned `signedAt` & optional `signerId` check:** Signature timestamp was not authenticated, and missing `signerPubKey.id` skipped ID matching. | Bound `signedAt` into the `pq-seal-v3` signing message and enforced mandatory non-empty `id` / `signerId` validation in `src/signatures.js`. | `v3.8.0` |
+| **F-07** | Medium | **Secret-indexed `EXP`/`LOG` lookup tables in Shamir `GF(2^8)`:** Lookup tables introduced cache-timing risk. | Replaced lookup tables with branchless, fixed-iteration `GF(2^8)` multiplication and inversion in `src/shamir.js` and `docs/index.html`. | `v3.7.0` / `v3.8.0` |
+| **F-08** | Medium | **Regex backtracking (ReDoS) & Web UI DOM XSS risks:** Flagged by CodeQL static analysis. | Replaced complex regexes with linear-time parsing and switched all Web UI DOM updates to safe `textContent` / `replaceChildren` APIs. | `v3.5.0` |
+
+## 3. Known Limitations & Honest Disclosure
 
 1. **JavaScript Runtime Memory Zeroization:** While sensitive `Buffer` objects (`dek`, `shares`, `coeffs`) are explicitly zeroed via `.fill(0)` in `finally` blocks, V8 garbage collection may retain copies of strings (e.g., passphrases or Base64 keys) in heap memory until collected.
 2. **Side-Channel Resistance:** `src/shamir.js` eliminates secret-indexed `EXP`/`LOG` lookup tables in favor of branchless, fixed-iteration `GF(2^8)` arithmetic to reduce cache-timing leakage. However, JavaScript and V8 JIT engines do not guarantee hardware-level constant-time execution. This design is appropriate for local/offline secret sealing, not multi-tenant HSM environments.
-3. **Threshold Secret Sharing vs. Distributed Threshold Cryptography:** During `M-of-N` recovery, the `DEK` is reconstructed in memory on the decrypting machine. The recovery host must be trusted at decryption time.
-4. **CLI Passphrase Visibility:** Passing `--passphrase` as a CLI argument may expose secrets in shell history or process lists. Use the default hidden interactive prompt or `--passphrase-file` (with `chmod 600` on Unix) instead.
-5. **Streaming Decryption to `stdout` (`-`):** When decrypting to a file path, atomic temporary writes ensure no plaintext is persisted if authentication fails. When streaming directly to `stdout`, each chunk is authenticated before being emitted, but earlier chunks are written before later chunks are verified. Use file output when all-or-nothing atomic delivery is required.
-6. **Unauthenticated Header Inspection (`inspect`):** `pq-seal inspect` reads unauthenticated header metadata without a private key. Displayed recipients and policies do not prove file integrity or signature validity until decryption/verification succeeds.
+3. **Threshold Secret Sharing vs. Distributed Threshold Cryptography (MPC):** During `M-of-N` recovery, the `DEK` is reconstructed in memory on the decrypting machine. The recovery host must be trusted at decryption time.
+4. **No Verifiable Secret Sharing (VSS):** Shamir shares do not carry cryptographic commitments (such as Feldman/Pedersen VSS). If a custodian supplies a corrupted share during `M-of-N` recovery, decryption fails with a generic AEAD authentication error without identifying which specific custodian's share was faulty.
+5. **Revocation vs. History:** Rotating keys (`rotate` / `rotate-env`) prevents a revoked custodian from decrypting the rotated file, but cannot prevent them from decrypting historical copies in `git history` or old backups. Underlying credentials must also be rotated when revoking compromised custodians.
+6. **CLI Passphrase Visibility:** Passing `--passphrase` as a CLI argument may expose secrets in shell history or process lists. Use the default hidden interactive prompt or `--passphrase-file` (`chmod 600` on Unix) instead.
+7. **Streaming Decryption to `stdout` (`-`):** When decrypting to a file path, atomic temporary writes ensure no plaintext is persisted if authentication fails. When streaming directly to `stdout`, each chunk is authenticated before being emitted, but earlier chunks are written before later chunks are verified.
+8. **Unauthenticated Header Inspection (`inspect`):** `pq-seal inspect` reads unauthenticated header metadata without a private key. Displayed recipients and policies do not prove file integrity or signature validity until decryption/verification succeeds.
 
-## 3. Auditor Checklist for Future Independent Review
+## 4. Auditor Checklist for Future Independent Review
+- Verify X-Wing-style HKDF transcript binding and share context AAD in `src/keys.js`, `src/stream.js`, and `src/env.js`.
 - Verify branchless `GF(2^8)` arithmetic (`0x11b`) and Lagrange interpolation edge cases in `src/shamir.js`.
-- Review `headerHash` binding, lookahead chunk framing, and EOF handling in `src/stream.js`.
-- Verify zero-plaintext DEK rotation and atomic `--in-place` replacement (`wx` + `0o600`) in `src/rotate.js`.
-- Review CLI passphrase handling, `--passphrase-file` permission checks, and `stdin`/`stdout` guardrails in `src/cli.js`.
-- Audit browser-to-CLI binary & `.env` interoperability in `docs/index.html` against `SPEC.md`.
+- Review `headerHash` binding, lookahead chunk framing, `fsync` durability, and EOF handling in `src/stream.js` and `src/rotate.js`.
+- Audit fail-closed `.env` parsing and `keyCount` integrity checks in `src/env.js` and `src/inspect.js`.
+- Review CLI passphrase handling, `--passphrase-file` permission checks, ANSI sanitization, and `stdin`/`stdout` guardrails in `src/cli.js`.
+- Audit browser-to-CLI binary & `.env` interoperability and local vendored bundle integrity in `docs/index.html`.

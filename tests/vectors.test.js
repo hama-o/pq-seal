@@ -63,7 +63,7 @@ async function runVectors() {
     assert.strictEqual(raw.readUInt8(4), FORMAT_VERSION, 'Byte 4 must be 0x02');
     const hdrLen = raw.readUInt32BE(5);
     const header = JSON.parse(raw.subarray(9, 9 + hdrLen).toString('utf8'));
-    assert.strictEqual(header.version, 'pq-seal-v2');
+    assert.strictEqual(header.version, 'pq-seal-v3');
     assert.deepStrictEqual(header.threshold, { m: 2, n: 3 });
     assert.strictEqual(header.recipients.length, 3);
     // Exact encrypted body length must be 65536 + 16 (authTag)
@@ -87,7 +87,8 @@ async function runVectors() {
     const sig = await signFileStream(sealedOneChunk, signerPriv);
     const vOk = await verifyFileStream(sealedOneChunk, sig, signer.publicKey);
     assert.strictEqual(vOk.valid, true);
-
+    const tamperedTimeSig = { ...sig, signedAt: '2020-01-01T00:00:00.000Z' };
+    assert.strictEqual((await verifyFileStream(sealedOneChunk, tamperedTimeSig, signer.publicKey)).valid, false);
     const recoveredPath = path.join(tmpDir, 'recovered.bin');
     await decryptFileStream(sealedOneChunk, recoveredPath, [alicePriv, charliePriv]);
     assert.ok((await fs.readFile(exactOneChunk)).equals(await fs.readFile(recoveredPath)));

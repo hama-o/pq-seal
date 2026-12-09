@@ -1,20 +1,24 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { PROTOCOL_VERSION, assertBase64ByteLength } from './keys.js';
+import { PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION, assertBase64ByteLength } from './keys.js';
 import {
   MAGIC,
   FORMAT_VERSION,
+  LEGACY_FORMAT_VERSION,
   MIN_CHUNK_SIZE,
   MAX_CHUNK_SIZE,
   MAX_HEADER_SIZE,
   NONCE_PREFIX_LEN,
 } from './stream.js';
-import { ENV_HEADER_PREFIX } from './env.js';
+import {
+  detectEnvHeaderLine,
+  parseEnvLine,
+  isBlankOrCommentEnvLine,
+} from './env.js';
 
 const AUTH_TAG_LEN = 16;
 const MAX_ENV_HEADER_SIZE = 1024 * 1024; // 1 MiB
 const MAX_ENV_INSPECT_FILE_SIZE = 16 * 1024 * 1024; // 16 MiB
-const ENC_VALUE_REGEX = /^ENC\[PQSL-v2,iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
 
 const UNAUTHENTICATED_NOTICE =
   'Header metadata is unauthenticated until decryption/verification and does not prove file integrity or signature validity.';
@@ -30,20 +34,6 @@ async function readExact(handle, length, position) {
   return totalRead === length ? buf : buf.subarray(0, totalRead);
 }
 
-function parseEnvKeyLine(line) {
-  const eqIdx = line.indexOf('=');
-  if (eqIdx === -1) return null;
-
-  const left = line.slice(0, eqIdx);
-  const leftMatch = /^([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)([ \t]*)$/.exec(left);
-  if (!leftMatch) return null;
-
-  return {
-    keyName: leftMatch[2],
-    rawValue: line.slice(eqIdx + 1).trim(),
-  };
-}
-
 function extractSafeRecipients(recipients) {
   if (!Array.isArray(recipients) || recipients.length === 0 || recipients.length > 255) {
     throw new Error('Invalid recipients list in header.');
@@ -52,7 +42,7 @@ function extractSafeRecipients(recipients) {
 }
 
 /**
- * Inspects a sealed .env string and returns safe, non-secret metadata only.
+ * Inspects a sealed .env string (v3 or legacy v2) and returns safe, non-secret metadata only.
  */
 export function inspectEnvContent(sealedContent) {
   if (typeof sealedContent !== 'string') {
@@ -60,12 +50,13 @@ export function inspectEnvContent(sealedContent) {
   }
 
   const lines = sealedContent.split(/\r?\n/);
-  const headerLineIdx = lines.findIndex((l) => l.startsWith(ENV_HEADER_PREFIX));
-  if (headerLineIdx === -1) {
-    throw new Error('Missing pq-seal-env-v2 header line in .env file.');
+  const detected = detectEnvHeaderLine(lines);
+  if (!detected) {
+    throw new Error('Missing pq-seal-env-v3 (or legacy v2) header line in .env file.');
   }
 
-  const headerB64 = lines[headerLineIdx].slice(ENV_HEADER_PREFIX.length).trim();
+  const headerLineIdx = detected.index;
+  const headerB64 = lines[headerLineIdx].slice(detected.prefix.length).trim();
   if (headerB64.length === 0 || headerB64.length > MAX_ENV_HEADER_SIZE) {
     throw new Error('Env header size is empty or exceeds safe bounds.');
   }
@@ -76,11 +67,11 @@ export function inspectEnvContent(sealedContent) {
   try {
     headerObj = JSON.parse(Buffer.from(headerB64, 'base64').toString('utf8'));
   } catch {
-    throw new Error('Malformed JSON in pq-seal-env-v2 header.');
+    throw new Error('Malformed JSON in pq-seal-env header.');
   }
 
-  if (!headerObj || headerObj.version !== PROTOCOL_VERSION || headerObj.format !== 'pq-seal-env-v2') {
-    throw new Error(`Unsupported env format or version: ${headerObj?.format} / ${headerObj?.version}`);
+  if (!headerObj || headerObj.version !== detected.protocolVersion || headerObj.format !== detected.format) {
+    throw new Error(`Unsupported or mismatched env format/version: ${headerObj?.format} / ${headerObj?.version}`);
   }
 
   const recipients = extractSafeRecipients(headerObj.recipients);
@@ -90,16 +81,29 @@ export function inspectEnvContent(sealedContent) {
     throw new Error(`Invalid threshold metadata (${m}-of-${n}) in env header.`);
   }
 
+  const expectedKeysCount = Number.isInteger(headerObj.keyCount) && headerObj.keyCount >= 0
+    ? headerObj.keyCount
+    : null;
+
   const keyNames = [];
   let encryptedKeysCount = 0;
   let unencryptedKeysCount = 0;
+  let unrecognizedLinesCount = 0;
 
   for (let i = 0; i < lines.length; i++) {
     if (i === headerLineIdx) continue;
-    const parsed = parseEnvKeyLine(lines[i]);
-    if (!parsed) continue;
+    const line = lines[i];
+
+    if (isBlankOrCommentEnvLine(line)) continue;
+
+    const parsed = parseEnvLine(line);
+    if (!parsed) {
+      unrecognizedLinesCount++;
+      continue;
+    }
+
     keyNames.push(parsed.keyName);
-    if (ENC_VALUE_REGEX.test(parsed.rawValue)) {
+    if (detected.encRegex.test(parsed.rawValue.trim())) {
       encryptedKeysCount++;
     } else {
       unencryptedKeysCount++;
@@ -107,14 +111,16 @@ export function inspectEnvContent(sealedContent) {
   }
 
   return {
-    format: 'pq-seal-env-v2',
+    format: detected.format,
     version: headerObj.version,
     suite: typeof headerObj.suite === 'string' ? headerObj.suite : 'unknown',
     threshold: { m, n },
     recipients,
     headerSha256,
+    expectedKeysCount,
     encryptedKeysCount,
     unencryptedKeysCount,
+    unrecognizedLinesCount,
     keyNames,
     authenticated: false,
     notice: UNAUTHENTICATED_NOTICE,
@@ -122,7 +128,7 @@ export function inspectEnvContent(sealedContent) {
 }
 
 /**
- * Inspects a PQSL v2 binary archive or a sealed .env.pqseal file without needing a private key.
+ * Inspects a PQSL v3/v2 binary archive or a sealed .env.pqseal file without needing a private key.
  * For binary archives, only the header is read (O(1) memory regardless of file size).
  */
 export async function inspectFile(filePath) {
@@ -137,7 +143,7 @@ export async function inspectFile(filePath) {
 
     const magicProbe = await readExact(handle, Math.min(4, fileSize), 0);
 
-    // 1. Binary PQSL v2 archive
+    // 1. Binary PQSL v3 / legacy v2 archive
     if (magicProbe.length === 4 && magicProbe.equals(MAGIC)) {
       if (fileSize < 9 + AUTH_TAG_LEN) {
         throw new Error('Invalid or truncated .pqseal file.');
@@ -145,9 +151,11 @@ export async function inspectFile(filePath) {
 
       const prefix = await readExact(handle, 9, 0);
       const binVersion = prefix.readUInt8(4);
-      if (binVersion !== FORMAT_VERSION) {
+      if (binVersion !== FORMAT_VERSION && binVersion !== LEGACY_FORMAT_VERSION) {
         throw new Error(`Unsupported .pqseal binary version: ${binVersion}`);
       }
+      const expectedProto = binVersion === FORMAT_VERSION ? PROTOCOL_VERSION : LEGACY_PROTOCOL_VERSION;
+      const formatLabel = binVersion === FORMAT_VERSION ? 'pqsl-v3' : 'pqsl-v2';
 
       const headerLen = prefix.readUInt32BE(5);
       if (headerLen === 0 || headerLen > MAX_HEADER_SIZE) {
@@ -168,8 +176,8 @@ export async function inspectFile(filePath) {
         throw new Error('Malformed JSON in .pqseal header.');
       }
 
-      if (!headerObj || headerObj.version !== PROTOCOL_VERSION) {
-        throw new Error(`Unsupported protocol version: ${headerObj?.version}`);
+      if (!headerObj || headerObj.version !== expectedProto) {
+        throw new Error(`Unsupported or mismatched protocol version: ${headerObj?.version}`);
       }
 
       const chunkSize = headerObj.chunkSize;
@@ -177,7 +185,6 @@ export async function inspectFile(filePath) {
         throw new Error(`Invalid chunkSize ${chunkSize} in header.`);
       }
 
-      // Validate noncePrefix format without exposing its value
       assertBase64ByteLength(headerObj.noncePrefix, NONCE_PREFIX_LEN, 'header.noncePrefix');
 
       const recipients = extractSafeRecipients(headerObj.recipients);
@@ -196,7 +203,7 @@ export async function inspectFile(filePath) {
       const chunks = Math.ceil(bodySize / encryptedChunkSize);
 
       return {
-        format: 'pqsl-v2',
+        format: formatLabel,
         version: headerObj.version,
         suite: typeof headerObj.suite === 'string' ? headerObj.suite : 'unknown',
         threshold: { m, n },
@@ -213,7 +220,7 @@ export async function inspectFile(filePath) {
 
     // 2. Sealed .env.pqseal text file
     if (fileSize > MAX_ENV_INSPECT_FILE_SIZE) {
-      throw new Error('Unrecognized file format: not a valid PQSL v2 binary archive or pq-seal-env-v2 file.');
+      throw new Error('Unrecognized file format: not a valid PQSL binary archive or pq-seal-env file.');
     }
 
     await handle.close();

@@ -1,14 +1,20 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { PROTOCOL_VERSION, assertBase64ByteLength, validateScryptParams } from './keys.js';
+import {
+  PROTOCOL_VERSION,
+  LEGACY_PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  assertBase64ByteLength,
+  validateScryptParams,
+} from './keys.js';
 
 if (!globalThis.crypto?.getRandomValues) {
   globalThis.crypto = crypto.webcrypto;
 }
 
-const SIGN_KEY_AT_REST_AAD = Buffer.from(`${PROTOCOL_VERSION}:signing-key:scrypt-aes256gcm`);
-const SIG_DOMAIN_PREFIX = Buffer.from(`${PROTOCOL_VERSION}:sig:ML-DSA-65+Ed25519:sha256:`);
+const SIG_DOMAIN_V2_PREFIX = Buffer.from(`${LEGACY_PROTOCOL_VERSION}:sig:ML-DSA-65+Ed25519:sha256:`);
+const SIG_DOMAIN_V3_PREFIX = Buffer.from(`${PROTOCOL_VERSION}:sig:ML-DSA-65+Ed25519:sha256:`);
 const SCRYPT_PARAMS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 
 // Strict byte-length constants (NIST FIPS 204 & RFC 8032 DER)
@@ -19,7 +25,14 @@ const ML_DSA_65_PUB_LEN = 1952;
 const ML_DSA_65_PRIV_LEN = 4032;
 const ML_DSA_65_SIG_LEN = 3309;
 
+function buildSignKeyAtRestAAD(version) {
+  return Buffer.from(`${version}:signing-key:scrypt-aes256gcm`, 'utf8');
+}
+
 export function generateSigningKeypair(signerId = 'default', passphrase) {
+  if (typeof signerId !== 'string' || signerId.trim().length === 0) {
+    throw new Error('A non-empty signerId is required.');
+  }
   if (!passphrase || typeof passphrase !== 'string' || passphrase.length < 1) {
     throw new Error('A non-empty passphrase is required to protect the signing private key.');
   }
@@ -42,7 +55,7 @@ export function generateSigningKeypair(signerId = 'default', passphrase) {
   );
 
   const cipher = crypto.createCipheriv('aes-256-gcm', kek, iv);
-  cipher.setAAD(SIGN_KEY_AT_REST_AAD);
+  cipher.setAAD(buildSignKeyAtRestAAD(PROTOCOL_VERSION));
   const encryptedPriv = Buffer.concat([cipher.update(rawPrivatePayload), cipher.final()]);
   const authTag = cipher.getAuthTag();
 
@@ -71,7 +84,11 @@ export function generateSigningKeypair(signerId = 'default', passphrase) {
 }
 
 export function unlockSigningKey(encryptedSignPriv, passphrase) {
-  if (!encryptedSignPriv || encryptedSignPriv.version !== PROTOCOL_VERSION || encryptedSignPriv.type !== 'signing-private-key') {
+  if (
+    !encryptedSignPriv ||
+    !SUPPORTED_PROTOCOL_VERSIONS.includes(encryptedSignPriv.version) ||
+    encryptedSignPriv.type !== 'signing-private-key'
+  ) {
     throw new Error('Invalid or unsupported signing private key file.');
   }
   if (!passphrase || typeof passphrase !== 'string') {
@@ -91,7 +108,7 @@ export function unlockSigningKey(encryptedSignPriv, passphrase) {
 
   try {
     const decipher = crypto.createDecipheriv('aes-256-gcm', kek, iv);
-    decipher.setAAD(SIGN_KEY_AT_REST_AAD);
+    decipher.setAAD(buildSignKeyAtRestAAD(encryptedSignPriv.version));
     decipher.setAuthTag(authTag);
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     const parsed = JSON.parse(plaintext.toString('utf8'));
@@ -101,7 +118,7 @@ export function unlockSigningKey(encryptedSignPriv, passphrase) {
     assertBase64ByteLength(parsed.ml_dsa65, ML_DSA_65_PRIV_LEN, 'decrypted.ml_dsa65');
 
     return {
-      version: PROTOCOL_VERSION,
+      version: encryptedSignPriv.version,
       id: encryptedSignPriv.id || 'default',
       ed25519: parsed.ed25519,
       ml_dsa65: parsed.ml_dsa65,
@@ -124,9 +141,16 @@ export function hashFileStream(filePath) {
   });
 }
 
-function buildSigningMessage(fileDigest, signerId) {
+function buildSigningMessage(version, fileDigest, signerId, signedAt) {
+  if (version === PROTOCOL_VERSION) {
+    return Buffer.concat([
+      SIG_DOMAIN_V3_PREFIX,
+      fileDigest,
+      Buffer.from(`:${signerId}:${signedAt}`, 'utf8'),
+    ]);
+  }
   return Buffer.concat([
-    SIG_DOMAIN_PREFIX,
+    SIG_DOMAIN_V2_PREFIX,
     fileDigest,
     Buffer.from(`:${signerId}`, 'utf8'),
   ]);
@@ -138,7 +162,8 @@ export async function signFileStream(filePath, unlockedSignPriv) {
 
   const fileDigest = await hashFileStream(filePath);
   const signerId = unlockedSignPriv.id || 'default';
-  const message = buildSigningMessage(fileDigest, signerId);
+  const signedAt = new Date().toISOString();
+  const message = buildSigningMessage(PROTOCOL_VERSION, fileDigest, signerId, signedAt);
 
   const edPrivKey = crypto.createPrivateKey({ key: edPrivBytes, format: 'der', type: 'pkcs8' });
   const edSig = crypto.sign(null, message, edPrivKey);
@@ -153,12 +178,16 @@ export async function signFileStream(filePath, unlockedSignPriv) {
     fileSha256: fileDigest.toString('hex'),
     ed25519Sig: edSig.toString('base64'),
     mlDsa65Sig: Buffer.from(pqSig).toString('base64'),
-    signedAt: new Date().toISOString(),
+    signedAt,
   };
 }
 
 export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
-  if (!sigEnvelope || sigEnvelope.version !== PROTOCOL_VERSION || sigEnvelope.type !== 'pq-seal-signature') {
+  if (
+    !sigEnvelope ||
+    !SUPPORTED_PROTOCOL_VERSIONS.includes(sigEnvelope.version) ||
+    sigEnvelope.type !== 'pq-seal-signature'
+  ) {
     throw new Error('Invalid or unsupported signature envelope.');
   }
   if (!signerPubKey || signerPubKey.type !== 'signing-public-key') {
@@ -167,6 +196,19 @@ export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
 
   const edPubBytes = assertBase64ByteLength(signerPubKey.ed25519, ED25519_SPKI_LEN, 'signerPubKey.ed25519');
   const pqPubBytes = assertBase64ByteLength(signerPubKey.ml_dsa65, ML_DSA_65_PUB_LEN, 'signerPubKey.ml_dsa65');
+
+  if (typeof signerPubKey.id !== 'string' || signerPubKey.id.length === 0) {
+    return { valid: false, reason: 'Signing public key is missing a valid "id" field.' };
+  }
+  if (typeof sigEnvelope.signerId !== 'string' || sigEnvelope.signerId.length === 0) {
+    return { valid: false, reason: 'Signature envelope is missing a valid "signerId" field.' };
+  }
+  if (signerPubKey.id !== sigEnvelope.signerId) {
+    return { valid: false, reason: `Signer ID mismatch: expected "${signerPubKey.id}", got "${sigEnvelope.signerId}".` };
+  }
+  if (sigEnvelope.version === PROTOCOL_VERSION && (typeof sigEnvelope.signedAt !== 'string' || sigEnvelope.signedAt.length === 0)) {
+    return { valid: false, reason: 'Signature envelope is missing a valid "signedAt" timestamp.' };
+  }
 
   const actualDigest = await hashFileStream(filePath);
   if (typeof sigEnvelope.fileSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sigEnvelope.fileSha256)) {
@@ -178,12 +220,8 @@ export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
     return { valid: false, reason: 'File SHA-256 digest mismatch (file was modified).' };
   }
 
-  const signerId = sigEnvelope.signerId || 'default';
-  if (signerPubKey.id && signerPubKey.id !== signerId) {
-    return { valid: false, reason: `Signer ID mismatch: expected "${signerPubKey.id}", got "${signerId}".` };
-  }
-
-  const message = buildSigningMessage(actualDigest, signerId);
+  const signerId = sigEnvelope.signerId;
+  const message = buildSigningMessage(sigEnvelope.version, actualDigest, signerId, sigEnvelope.signedAt);
 
   let edValid = false;
   try {

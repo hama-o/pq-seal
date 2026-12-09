@@ -106,7 +106,7 @@ try {
       { cwd: tmpDir, input: Buffer.from(envText, 'utf8') }
     );
     assert.equal(sealed.status, 0, sealed.stderr.toString('utf8'));
-    assert.match(sealed.stdout.toString('utf8'), /^# pq-seal-env-v2:/);
+    assert.match(sealed.stdout.toString('utf8'), /^# pq-seal-env-v3:/);
     assert.match(sealed.stderr.toString('utf8'), /\[\+\] Sealed 2 \.env keys/);
 
     const unsealed = runCliRaw(

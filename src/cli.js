@@ -60,7 +60,12 @@ Options:
   -h, --help      Show this help message
 `);
 }
-
+function sanitizeTerminalText(value) {
+  return String(value ?? '')
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+}
 function logInfo(msg, toStderr = false) {
   if (toStderr) {
     process.stderr.write(`${msg}\n`);
@@ -595,6 +600,11 @@ async function main() {
         `[+] Rotated ${inputFile} (${res.bytesRotated} bytes, ${res.chunks} chunks) ` +
         `from ${res.oldThreshold.m}-of-${res.oldThreshold.n} -> ${res.newThreshold.m}-of-${res.newThreshold.n} [${newIds}] -> ${outputFile}`
       );
+      if (res.invalidatedSignature) {
+        console.error(
+          `[!] Warning: Existing detached signature "${res.invalidatedSignature}" is now invalid and must be re-signed.`
+        );
+      }
     } else if (command === 'seal-env') {
       const [inputFile, pubKeysArg, outputFile] = positional;
       if (!inputFile || !pubKeysArg || !outputFile) {
@@ -668,6 +678,11 @@ async function main() {
         `[+] Rotated ${res.rotatedCount} .env keys ` +
         `from ${res.oldThreshold.m}-of-${res.oldThreshold.n} -> ${res.newThreshold.m}-of-${res.newThreshold.n} [${newIds}] -> ${outputFile}`
       );
+      if (res.invalidatedSignature) {
+        console.error(
+          `[!] Warning: Existing detached signature "${res.invalidatedSignature}" is now invalid and must be re-signed.`
+        );
+      }
     } else if (command === 'sign') {
       const [inputFile, signPrivFile, outSigFile] = positional;
       if (!inputFile || !signPrivFile) {
@@ -709,24 +724,36 @@ async function main() {
       if (flags.json) {
         console.log(JSON.stringify(info, null, 2));
       } else {
-        console.log(`Format:        ${info.format}`);
-        console.log(`Protocol:      ${info.version}`);
-        console.log(`Suite:         ${info.suite}`);
+        const safeRecipients = info.recipients.map(sanitizeTerminalText).join(', ');
+        console.log(`Format:        ${sanitizeTerminalText(info.format)}`);
+        console.log(`Protocol:      ${sanitizeTerminalText(info.version)}`);
+        console.log(`Suite:         ${sanitizeTerminalText(info.suite)}`);
         console.log(`Threshold:     ${info.threshold.m}-of-${info.threshold.n}`);
-        console.log(`Recipients:    ${info.recipients.join(', ')}`);
-        if (info.format === 'pqsl-v2') {
+        console.log(`Recipients:    ${safeRecipients}`);
+        if (info.format === 'pqsl-v3' || info.format === 'pqsl-v2') {
           console.log(`File Size:     ${info.fileSize} bytes`);
           console.log(`Header Size:   ${info.headerSize} bytes`);
           console.log(`Chunk Size:    ${info.chunkSize} bytes (${info.chunks} chunks)`);
         } else {
+          const safeKeyNames = info.keyNames.map(sanitizeTerminalText).join(', ') || '(none)';
           console.log(`File Size:     ${info.fileSize} bytes`);
           console.log(`Sealed Keys:   ${info.encryptedKeysCount}`);
+          if (info.expectedKeysCount !== null && info.expectedKeysCount !== info.encryptedKeysCount) {
+            console.log(
+              `Key Count:     MISMATCH (header expects ${info.expectedKeysCount}, found ${info.encryptedKeysCount})`
+            );
+          }
           if (info.unencryptedKeysCount > 0) {
             console.log(`Unsealed Keys: ${info.unencryptedKeysCount} (warning: unencrypted values present)`);
           }
-          console.log(`Key Names:     ${info.keyNames.join(', ') || '(none)'}`);
+          if (info.unrecognizedLinesCount > 0) {
+            console.log(
+              `Unrecognized:  ${info.unrecognizedLinesCount} (warning: potential plaintext leak or injected lines)`
+            );
+          }
+          console.log(`Key Names:     ${safeKeyNames}`);
         }
-        console.log(`Header SHA256: ${info.headerSha256}`);
+        console.log(`Header SHA256: ${sanitizeTerminalText(info.headerSha256)}`);
         console.log(`Notice:        ${info.notice}`);
       }
     } else {

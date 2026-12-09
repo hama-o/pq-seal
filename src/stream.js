@@ -1,17 +1,41 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { PROTOCOL_VERSION, wrapSecret, unwrapSecret, assertBase64ByteLength } from './keys.js';
+import {
+  PROTOCOL_VERSION,
+  LEGACY_PROTOCOL_VERSION,
+  wrapSecret,
+  unwrapSecret,
+  assertBase64ByteLength,
+} from './keys.js';
 import { splitSecret, combineShares } from './shamir.js';
 
 export const MAGIC = Buffer.from('PQSL', 'ascii');
-export const FORMAT_VERSION = 0x02;
+export const FORMAT_VERSION = 0x03;
+export const LEGACY_FORMAT_VERSION = 0x02;
 export const DEFAULT_CHUNK_SIZE = 65536; // 64 KB
 export const MIN_CHUNK_SIZE = 1024;      // 1 KB
 export const MAX_CHUNK_SIZE = 16 * 1024 * 1024; // 16 MB
 export const MAX_HEADER_SIZE = 1024 * 1024;     // 1 MB
 export const NONCE_PREFIX_LEN = 7;
 const AUTH_TAG_LEN = 16;
+const SUITE_NAME = 'ML-KEM-768+X25519+AES-256-GCM';
+
+export function buildStreamWrapContext(version, suite, chunkSize, m, n, noncePrefixB64) {
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        version,
+        suite,
+        chunkSize,
+        threshold: { m, n },
+        noncePrefix: noncePrefixB64,
+      }),
+      'utf8'
+    )
+    .digest();
+}
 
 function assertDistinctPaths(inputPath, outputPath) {
   if (path.resolve(inputPath) === path.resolve(outputPath)) {
@@ -110,23 +134,26 @@ function prepareEncryptionHeader(recipientsInput, options = {}) {
 
   const dek = crypto.randomBytes(32);
   const noncePrefix = crypto.randomBytes(NONCE_PREFIX_LEN);
+  const noncePrefixB64 = noncePrefix.toString('base64');
+  const aadContext = buildStreamWrapContext(PROTOCOL_VERSION, SUITE_NAME, chunkSize, m, n, noncePrefixB64);
+  const wrapOpts = { protocolVersion: PROTOCOL_VERSION, aadContext };
   let wrappedRecipients;
 
   try {
     if (n === 1) {
-      wrappedRecipients = [wrapSecret(dek, recipients[0])];
+      wrappedRecipients = [wrapSecret(dek, recipients[0], wrapOpts)];
     } else {
       const shares = splitSecret(dek, m, n);
-      wrappedRecipients = recipients.map((pubKey, idx) => wrapSecret(shares[idx], pubKey));
+      wrappedRecipients = recipients.map((pubKey, idx) => wrapSecret(shares[idx], pubKey, wrapOpts));
       shares.forEach((s) => s.fill(0));
     }
 
     const headerObj = {
       version: PROTOCOL_VERSION,
-      suite: 'ML-KEM-768+X25519+AES-256-GCM',
+      suite: SUITE_NAME,
       chunkSize,
       threshold: { m, n },
-      noncePrefix: noncePrefix.toString('base64'),
+      noncePrefix: noncePrefixB64,
       recipients: wrappedRecipients,
     };
 
@@ -154,6 +181,14 @@ function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys) {
   const fullHeader = Buffer.concat([prefix, headerBytes]);
   const headerHash = crypto.createHash('sha256').update(fullHeader).digest();
 
+  const binVersion = prefix.readUInt8(4);
+  const expectedProtocolVersion =
+    binVersion === FORMAT_VERSION
+      ? PROTOCOL_VERSION
+      : binVersion === LEGACY_FORMAT_VERSION
+        ? LEGACY_PROTOCOL_VERSION
+        : null;
+
   let headerObj;
   try {
     headerObj = JSON.parse(headerBytes.toString('utf8'));
@@ -161,8 +196,8 @@ function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys) {
     throw new Error('Malformed JSON in .pqseal header.');
   }
 
-  if (!headerObj || headerObj.version !== PROTOCOL_VERSION) {
-    throw new Error(`Unsupported protocol version: ${headerObj?.version}`);
+  if (!expectedProtocolVersion || !headerObj || headerObj.version !== expectedProtocolVersion) {
+    throw new Error(`Unsupported or mismatched protocol version: binary=${binVersion}, header=${headerObj?.version}`);
   }
 
   validateChunkSize(headerObj.chunkSize);
@@ -178,6 +213,21 @@ function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys) {
     throw new Error(`Invalid threshold metadata (${m}-of-${n}) in header.`);
   }
 
+  const unwrapOpts =
+    expectedProtocolVersion === PROTOCOL_VERSION
+      ? {
+          protocolVersion: PROTOCOL_VERSION,
+          aadContext: buildStreamWrapContext(
+            headerObj.version,
+            headerObj.suite || SUITE_NAME,
+            headerObj.chunkSize,
+            m,
+            n,
+            headerObj.noncePrefix
+          ),
+        }
+      : { protocolVersion: LEGACY_PROTOCOL_VERSION };
+
   let dek;
   if (n === 1) {
     const key = unlockedKeys[0];
@@ -189,7 +239,7 @@ function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys) {
     if (!recipientEntry) {
       throw new Error(`No matching recipient entry found for key id "${key.id}".`);
     }
-    dek = unwrapSecret(recipientEntry, key);
+    dek = unwrapSecret(recipientEntry, key, unwrapOpts);
   } else {
     if (unlockedKeys.length < m) {
       throw new Error(`Threshold requires at least ${m} of ${n} keys, but only ${unlockedKeys.length} provided.`);
@@ -209,7 +259,7 @@ function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys) {
         throw new Error(`Custodian "${key.id}" is not an authorized recipient of this sealed file.`);
       }
 
-      const unwrappedShare = unwrapSecret(recipientEntry, key);
+      const unwrappedShare = unwrapSecret(recipientEntry, key, unwrapOpts);
       if (unwrappedShare.length !== 33) {
         throw new Error(`Invalid share length unwrapped for custodian "${key.id}".`);
       }
@@ -224,7 +274,7 @@ function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys) {
 }
 
 /**
- * Encrypts a Readable stream into a Writable stream using the pq-seal v2 binary format.
+ * Encrypts a Readable stream into a Writable stream using the pq-seal v3 binary format.
  * Compatible with stdin/stdout piping and byte-identical to encryptFileStream.
  */
 export async function encryptStream(readable, writable, recipientsInput, options = {}) {
@@ -281,7 +331,7 @@ export async function encryptStream(readable, writable, recipientsInput, options
 }
 
 /**
- * Decrypts and authenticates a pq-seal v2 binary Readable stream into a Writable stream.
+ * Decrypts and authenticates a pq-seal v3 (or legacy v2) binary Readable stream into a Writable stream.
  *
  * Security note: When streaming directly to stdout, each chunk is authenticated before
  * being written, but earlier chunks are emitted before later chunks are verified.
@@ -321,7 +371,7 @@ export async function decryptStream(readable, writable, unlockedKeysInput) {
       throw new Error('Invalid file format: missing PQSL magic header.');
     }
     const version = prefix.readUInt8(4);
-    if (version !== FORMAT_VERSION) {
+    if (version !== FORMAT_VERSION && version !== LEGACY_FORMAT_VERSION) {
       throw new Error(`Unsupported .pqseal binary version: ${version}`);
     }
 
@@ -347,7 +397,6 @@ export async function decryptStream(readable, writable, unlockedKeysInput) {
     let totalPlainBytes = 0;
 
     while (true) {
-      // Need at least encryptedChunkSize + 1 bytes to know whether another chunk follows
       await fillTo(encryptedChunkSize + 1);
 
       if (buf.length > encryptedChunkSize) {
@@ -368,7 +417,6 @@ export async function decryptStream(readable, writable, unlockedKeysInput) {
         }
         chunkIndex++;
       } else {
-        // EOF reached: remaining buffer must be the final chunk (>= AUTH_TAG_LEN)
         if (buf.length < AUTH_TAG_LEN) {
           throw new Error('Truncated ciphertext chunk detected.');
         }
@@ -397,7 +445,7 @@ export async function decryptStream(readable, writable, unlockedKeysInput) {
 }
 
 /**
- * Encrypts a file atomically into the pq-seal v2 binary streaming format.
+ * Encrypts a file atomically into the pq-seal v3 binary streaming format.
  */
 export async function encryptFileStream(inputPath, outputPath, recipientsInput, options = {}) {
   assertDistinctPaths(inputPath, outputPath);
@@ -447,6 +495,7 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
       chunksWritten = chunkIndex;
     }
 
+    await outHandle.sync();
     await outHandle.close();
     outHandle = null;
     await fs.rename(tempPath, outputPath);
@@ -464,7 +513,7 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
 }
 
 /**
- * Decrypts and authenticates a pq-seal v2 binary streaming file atomically.
+ * Decrypts and authenticates a pq-seal v3 (or legacy v2) binary streaming file atomically.
  */
 export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput) {
   assertDistinctPaths(inputPath, outputPath);
@@ -489,7 +538,7 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
       throw new Error('Invalid file format: missing PQSL magic header.');
     }
     const version = prefix.readUInt8(4);
-    if (version !== FORMAT_VERSION) {
+    if (version !== FORMAT_VERSION && version !== LEGACY_FORMAT_VERSION) {
       throw new Error(`Unsupported .pqseal binary version: ${version}`);
     }
 
@@ -542,6 +591,7 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
       chunkIndex++;
     }
 
+    await outHandle.sync();
     await outHandle.close();
     outHandle = null;
     await fs.rename(tempPath, outputPath);

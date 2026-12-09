@@ -3,15 +3,67 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   PROTOCOL_VERSION,
+  LEGACY_PROTOCOL_VERSION,
   wrapSecret,
   unwrapSecret,
   assertBase64ByteLength,
 } from './keys.js';
 import { splitSecret, combineShares } from './shamir.js';
 
-export const ENV_HEADER_PREFIX = '# pq-seal-env-v2:';
+export const ENV_HEADER_PREFIX = '# pq-seal-env-v3:';
+export const LEGACY_ENV_HEADER_PREFIX = '# pq-seal-env-v2:';
+export const ENC_VALUE_V3_REGEX = /^ENC\[PQSL-v3,iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
+export const ENC_VALUE_V2_REGEX = /^ENC\[PQSL-v2,iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
+export const ENC_VALUE_REGEX = /^ENC\[PQSL-v[23],iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
 const MAX_ENV_HEADER_SIZE = 1024 * 1024; // 1 MiB
-function parseEnvLine(line) {
+const SUITE_NAME = 'ML-KEM-768+X25519+AES-256-GCM';
+
+export function buildEnvWrapContext(version, format, suite, m, n, keyCount) {
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        version,
+        format,
+        suite,
+        threshold: { m, n },
+        keyCount,
+      }),
+      'utf8'
+    )
+    .digest();
+}
+
+export function detectEnvHeaderLine(lines) {
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith(ENV_HEADER_PREFIX)) {
+      return {
+        index: i,
+        prefix: ENV_HEADER_PREFIX,
+        format: 'pq-seal-env-v3',
+        protocolVersion: PROTOCOL_VERSION,
+        encRegex: ENC_VALUE_V3_REGEX,
+      };
+    }
+    if (lines[i].startsWith(LEGACY_ENV_HEADER_PREFIX)) {
+      return {
+        index: i,
+        prefix: LEGACY_ENV_HEADER_PREFIX,
+        format: 'pq-seal-env-v2',
+        protocolVersion: LEGACY_PROTOCOL_VERSION,
+        encRegex: ENC_VALUE_V2_REGEX,
+      };
+    }
+  }
+  return null;
+}
+
+export function isBlankOrCommentEnvLine(line) {
+  const trimmed = line.trim();
+  return trimmed.length === 0 || trimmed.startsWith('#');
+}
+
+export function parseEnvLine(line) {
   const eqIdx = line.indexOf('=');
   if (eqIdx === -1) return null;
 
@@ -32,7 +84,31 @@ function parseEnvLine(line) {
     rawValue: right.slice(wsEnd),
   };
 }
-const ENC_VALUE_REGEX = /^ENC\[PQSL-v2,iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
+
+export function hasUnclosedQuote(rawValue) {
+  const trimmed = rawValue.trimEnd();
+  if (trimmed.length === 0) return false;
+
+  const first = trimmed[0];
+  if (first === '"') {
+    for (let i = 1; i < trimmed.length; i++) {
+      if (trimmed[i] === '\\') {
+        i++;
+        continue;
+      }
+      if (trimmed[i] === '"') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (first === "'" || first === '`') {
+    return trimmed.indexOf(first, 1) === -1;
+  }
+
+  return false;
+}
 
 function assertDistinctPaths(inputPath, outputPath) {
   if (path.resolve(inputPath) === path.resolve(outputPath)) {
@@ -52,6 +128,9 @@ function buildEnvAAD(headerHash, keyName) {
 /**
  * Encrypts only the values of a .env string while keeping variable names,
  * comments, and structure readable for git diff. Supports 1-of-1 and M-of-N.
+ *
+ * Fail-closed parser: rejects multiline/unclosed-quote values, duplicate keys,
+ * and non-comment lines that are not valid KEY=VALUE assignments.
  */
 export function sealEnvContent(content, recipientsInput, options = {}) {
   if (typeof content !== 'string') {
@@ -81,45 +160,85 @@ export function sealEnvContent(content, recipientsInput, options = {}) {
     seenIds.add(id);
   }
 
+  // Pass 1: strict fail-closed validation and key counting
+  const lines = content.split(/\r?\n/);
+  const parsedEntries = [];
+  const seenKeys = new Set();
+  let keyCount = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmedStart = line.trimStart();
+    if (trimmedStart.startsWith(ENV_HEADER_PREFIX) || trimmedStart.startsWith(LEGACY_ENV_HEADER_PREFIX)) {
+      throw new Error('Input .env content is already sealed with pq-seal.');
+    }
+
+    if (isBlankOrCommentEnvLine(line)) {
+      parsedEntries.push({ type: 'passthrough', line });
+      continue;
+    }
+
+    const parsed = parseEnvLine(line);
+    if (!parsed) {
+      throw new Error(
+        `Unsupported or malformed .env syntax on line ${i + 1}. ` +
+        `Multiline values (e.g. raw PEM blocks) and non-assignment lines are rejected to prevent plaintext leakage; ` +
+        `use single-line escaped values (\\n) or binary "pq-seal encrypt".`
+      );
+    }
+
+    if (hasUnclosedQuote(parsed.rawValue)) {
+      throw new Error(
+        `Unclosed quote detected for key "${parsed.keyName}" on line ${i + 1}. ` +
+        `Multiline quoted values are not supported in .env mode; encode newlines as \\n or use binary "pq-seal encrypt".`
+      );
+    }
+
+    if (seenKeys.has(parsed.keyName)) {
+      throw new Error(`Duplicate environment variable "${parsed.keyName}" detected on line ${i + 1}.`);
+    }
+    seenKeys.add(parsed.keyName);
+    parsedEntries.push({ type: 'entry', parsed });
+    keyCount++;
+  }
+
   const dek = crypto.randomBytes(32);
+  const aadContext = buildEnvWrapContext(PROTOCOL_VERSION, 'pq-seal-env-v3', SUITE_NAME, m, n, keyCount);
+  const wrapOpts = { protocolVersion: PROTOCOL_VERSION, aadContext };
   let wrappedRecipients;
 
   try {
     if (n === 1) {
-      wrappedRecipients = [wrapSecret(dek, recipients[0])];
+      wrappedRecipients = [wrapSecret(dek, recipients[0], wrapOpts)];
     } else {
       const shares = splitSecret(dek, m, n);
-      wrappedRecipients = recipients.map((pubKey, idx) => wrapSecret(shares[idx], pubKey));
+      wrappedRecipients = recipients.map((pubKey, idx) => wrapSecret(shares[idx], pubKey, wrapOpts));
       shares.forEach((s) => s.fill(0));
     }
 
     const headerObj = {
       version: PROTOCOL_VERSION,
-      format: 'pq-seal-env-v2',
-      suite: 'ML-KEM-768+X25519+AES-256-GCM',
+      format: 'pq-seal-env-v3',
+      suite: SUITE_NAME,
       threshold: { m, n },
+      keyCount,
       recipients: wrappedRecipients,
     };
 
     const headerB64 = Buffer.from(JSON.stringify(headerObj), 'utf8').toString('base64');
     const headerHash = crypto.createHash('sha256').update(headerB64, 'ascii').digest();
 
-    const lines = content.split(/\r?\n/);
+    // Pass 2: encrypt each validated entry
     const outLines = [`${ENV_HEADER_PREFIX} ${headerB64}`];
     let encryptedCount = 0;
 
-    for (const line of lines) {
-      if (line.trimStart().startsWith(ENV_HEADER_PREFIX)) {
-        throw new Error('Input .env content is already sealed with pq-seal-env-v2.');
-      }
-
-      const parsed = parseEnvLine(line);
-      if (!parsed) {
-        outLines.push(line);
+    for (const item of parsedEntries) {
+      if (item.type === 'passthrough') {
+        outLines.push(item.line);
         continue;
       }
 
-      const { prefix, keyName, sep, rawValue } = parsed;
+      const { prefix, keyName, sep, rawValue } = item.parsed;
       const iv = crypto.randomBytes(12);
       const cipher = crypto.createCipheriv('aes-256-gcm', dek, iv);
       cipher.setAAD(buildEnvAAD(headerHash, keyName));
@@ -127,7 +246,7 @@ export function sealEnvContent(content, recipientsInput, options = {}) {
       const ct = Buffer.concat([cipher.update(Buffer.from(rawValue, 'utf8')), cipher.final()]);
       const tag = cipher.getAuthTag();
 
-      const token = `ENC[PQSL-v2,iv:${iv.toString('base64')},tag:${tag.toString('base64')},ct:${ct.toString('base64')}]`;
+      const token = `ENC[PQSL-v3,iv:${iv.toString('base64')},tag:${tag.toString('base64')},ct:${ct.toString('base64')}]`;
       outLines.push(`${prefix}${keyName}${sep}${token}`);
       encryptedCount++;
     }
@@ -143,7 +262,7 @@ export function sealEnvContent(content, recipientsInput, options = {}) {
 }
 
 /**
- * Decrypts a sealed .env string in memory without writing plaintext to disk.
+ * Decrypts a sealed .env string (v3 or legacy v2) in memory without writing plaintext to disk.
  */
 export function unsealEnvContent(sealedContent, unlockedKeysInput) {
   if (typeof sealedContent !== 'string') {
@@ -153,12 +272,13 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
   const unlockedKeys = Array.isArray(unlockedKeysInput) ? unlockedKeysInput : [unlockedKeysInput];
   const lines = sealedContent.split(/\r?\n/);
 
-  const headerLineIdx = lines.findIndex((l) => l.startsWith(ENV_HEADER_PREFIX));
-  if (headerLineIdx === -1) {
-    throw new Error('Missing pq-seal-env-v2 header line in .env file.');
+  const detected = detectEnvHeaderLine(lines);
+  if (!detected) {
+    throw new Error('Missing pq-seal-env-v3 (or legacy v2) header line in .env file.');
   }
 
-  const headerB64 = lines[headerLineIdx].slice(ENV_HEADER_PREFIX.length).trim();
+  const headerLineIdx = detected.index;
+  const headerB64 = lines[headerLineIdx].slice(detected.prefix.length).trim();
   if (headerB64.length === 0 || headerB64.length > MAX_ENV_HEADER_SIZE) {
     throw new Error('Env header size is empty or exceeds safe bounds.');
   }
@@ -168,11 +288,11 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
   try {
     headerObj = JSON.parse(Buffer.from(headerB64, 'base64').toString('utf8'));
   } catch {
-    throw new Error('Malformed JSON in pq-seal-env-v2 header.');
+    throw new Error('Malformed JSON in pq-seal-env header.');
   }
 
-  if (headerObj.version !== PROTOCOL_VERSION || headerObj.format !== 'pq-seal-env-v2') {
-    throw new Error(`Unsupported env format or version: ${headerObj.format} / ${headerObj.version}`);
+  if (headerObj.version !== detected.protocolVersion || headerObj.format !== detected.format) {
+    throw new Error(`Unsupported or mismatched env format/version: ${headerObj.format} / ${headerObj.version}`);
   }
   if (!Array.isArray(headerObj.recipients) || headerObj.recipients.length === 0 || headerObj.recipients.length > 255) {
     throw new Error('Invalid recipients list in env header.');
@@ -184,6 +304,30 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
     throw new Error(`Invalid threshold metadata (${m}-of-${n}) in env header.`);
   }
 
+  const expectedKeyCount = headerObj.keyCount;
+  if (detected.protocolVersion === PROTOCOL_VERSION) {
+    if (!Number.isInteger(expectedKeyCount) || expectedKeyCount < 0) {
+      throw new Error(`Missing or invalid keyCount metadata (${expectedKeyCount}) in v3 env header.`);
+    }
+  } else if (expectedKeyCount !== undefined && (!Number.isInteger(expectedKeyCount) || expectedKeyCount < 0)) {
+    throw new Error(`Invalid keyCount metadata (${expectedKeyCount}) in env header.`);
+  }
+
+  const unwrapOpts =
+    detected.protocolVersion === PROTOCOL_VERSION
+      ? {
+          protocolVersion: PROTOCOL_VERSION,
+          aadContext: buildEnvWrapContext(
+            headerObj.version,
+            headerObj.format,
+            headerObj.suite || SUITE_NAME,
+            m,
+            n,
+            expectedKeyCount
+          ),
+        }
+      : { protocolVersion: LEGACY_PROTOCOL_VERSION };
+
   let dek;
   try {
     if (n === 1) {
@@ -193,7 +337,7 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
         headerObj.recipients.find((r) => r.id === key.id) ||
         (headerObj.recipients.length === 1 ? headerObj.recipients[0] : null);
       if (!rec) throw new Error(`No matching recipient entry found for key id "${key.id}".`);
-      dek = unwrapSecret(rec, key);
+      dek = unwrapSecret(rec, key, unwrapOpts);
     } else {
       if (unlockedKeys.length < m) {
         throw new Error(`Threshold requires at least ${m} of ${n} keys, but only ${unlockedKeys.length} provided.`);
@@ -207,7 +351,7 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
         usedIds.add(key.id);
         const rec = headerObj.recipients.find((r) => r.id === key.id);
         if (!rec) throw new Error(`Custodian "${key.id}" is not authorized for this .env file.`);
-        const share = unwrapSecret(rec, key);
+        const share = unwrapSecret(rec, key, unwrapOpts);
         if (share.length !== 33) throw new Error(`Invalid share length for custodian "${key.id}".`);
         shares.push(share);
       }
@@ -216,19 +360,35 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
     }
 
     const outLines = [];
+    const seenKeys = new Set();
     let decryptedCount = 0;
 
     for (let i = 0; i < lines.length; i++) {
       if (i === headerLineIdx) continue;
       const line = lines[i];
-      const parsed = parseEnvLine(line);
-      if (!parsed) {
+      const trimmedStart = line.trimStart();
+
+      if (trimmedStart.startsWith(ENV_HEADER_PREFIX) || trimmedStart.startsWith(LEGACY_ENV_HEADER_PREFIX)) {
+        throw new Error(`Unexpected duplicate pq-seal-env header on line ${i + 1}.`);
+      }
+
+      if (isBlankOrCommentEnvLine(line)) {
         outLines.push(line);
         continue;
       }
 
+      const parsed = parseEnvLine(line);
+      if (!parsed) {
+        throw new Error(`Unrecognized or injected non-comment line detected on line ${i + 1}.`);
+      }
+
       const { prefix, keyName, sep, rawValue: val } = parsed;
-      const encMatch = val.trim().match(ENC_VALUE_REGEX);
+      if (seenKeys.has(keyName)) {
+        throw new Error(`Duplicate environment variable "${keyName}" detected on line ${i + 1}.`);
+      }
+      seenKeys.add(keyName);
+
+      const encMatch = val.trim().match(detected.encRegex);
       if (!encMatch) {
         throw new Error(`Unencrypted or malformed value detected for key "${keyName}" on line ${i + 1}.`);
       }
@@ -247,6 +407,13 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
       } catch {
         throw new Error(`Authentication failed for key "${keyName}" (tampered ciphertext, header, or key-swapping attack).`);
       }
+    }
+
+    if (expectedKeyCount !== undefined && decryptedCount !== expectedKeyCount) {
+      throw new Error(
+        `Sealed .env integrity check failed: header expects ${expectedKeyCount} variable(s), ` +
+        `but found ${decryptedCount} (possible variable deletion or tampering).`
+      );
     }
 
     return {

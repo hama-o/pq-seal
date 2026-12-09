@@ -2,6 +2,8 @@ import assert from 'node:assert';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   generateHybridKeypair,
   unlockPrivateKey,
@@ -9,10 +11,14 @@ import {
   unsealEnvContent,
   sealEnvFile,
   unsealEnvFile,
+  inspectEnvContent,
 } from '../src/crypto.js';
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CLI_PATH = path.resolve(__dirname, '..', 'src', 'cli.js');
+
 async function runEnvTests() {
-  console.log('Running pq-seal v3.2 .env value-only encryption tests...');
+  console.log('Running pq-seal .env encryption & adversarial security tests...');
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pq-seal-env-'));
 
   try {
@@ -27,6 +33,7 @@ async function runEnvTests() {
       '# Production database & API secrets',
       'DB_URL="postgres://admin:s3cr3t=pass@db.internal:5432/prod?ssl=true"',
       'export API_KEY=sk_live_quantum_safe_999',
+      'REQUIRE_MFA=true',
       '',
       '# Empty value edge case',
       'OPTIONAL_TOKEN=',
@@ -38,10 +45,10 @@ async function runEnvTests() {
       [alice.publicKey, bob.publicKey, charlie.publicKey],
       { threshold: 2 }
     );
-    assert.strictEqual(encryptedCount, 3);
+    assert.strictEqual(encryptedCount, 4);
     assert.ok(sealedContent.includes('# Production database & API secrets'));
-    assert.ok(sealedContent.includes('DB_URL=ENC[PQSL-v2,'));
-    assert.ok(sealedContent.includes('export API_KEY=ENC[PQSL-v2,'));
+    assert.ok(sealedContent.includes('DB_URL=ENC[PQSL-v3,'));
+    assert.ok(sealedContent.includes('export API_KEY=ENC[PQSL-v3,'));
     assert.ok(!sealedContent.includes('sk_live_quantum_safe_999'));
 
     const { plaintextContent } = unsealEnvContent(sealedContent, [alicePriv, charliePriv]);
@@ -73,7 +80,54 @@ async function runEnvTests() {
     assert.strictEqual(await fs.readFile(outFile, 'utf8'), sampleEnv);
     console.log('[PASS] Env 3: Atomic .env file round-trip & overwrite guard verified');
 
-    console.log('\nAll pq-seal v3.2 .env encryption tests passed successfully.');
+    // Test 4: Adversarial — reject multiline PEM leak and unclosed quotes on seal
+    const pemEnv = [
+      'PRIVATE_KEY="-----BEGIN PRIVATE KEY-----',
+      'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC',
+      '-----END PRIVATE KEY-----"',
+    ].join('\n');
+    assert.throws(() => sealEnvContent(pemEnv, alice.publicKey), /Unclosed quote|Unsupported or malformed/);
+
+    const singleQuoteUnclosed = "SECRET='line1\nline2'";
+    assert.throws(() => sealEnvContent(singleQuoteUnclosed, alice.publicKey), /Unclosed quote/);
+    console.log('[PASS] Env 4: Multiline PEM leak & unclosed quotes rejected fail-closed');
+
+    // Test 5: Adversarial — detect silent variable deletion (e.g. removing REQUIRE_MFA)
+    const deletedVarEnv = sealedContent
+      .split('\n')
+      .filter((l) => !l.startsWith('REQUIRE_MFA='))
+      .join('\n');
+    assert.throws(() => unsealEnvContent(deletedVarEnv, [alicePriv, charliePriv]), /header expects 4 variable/);
+    console.log('[PASS] Env 5: Silent variable deletion detected via authenticated header keyCount');
+
+    // Test 6: Adversarial — reject injected non-assignment lines on both seal and unseal
+    assert.throws(() => sealEnvContent('EVIL.VAR=1\n', alice.publicKey), /Unsupported or malformed/);
+    assert.throws(() => sealEnvContent('NODE_OPTIONS: --require=evil.js\n', alice.publicKey), /Unsupported or malformed/);
+    assert.throws(() => unsealEnvContent(`${sealedContent}\nEVIL.VAR=x`, [alicePriv, charliePriv]), /Unrecognized or injected/);
+    assert.throws(() => unsealEnvContent(`${sealedContent}\nNODE_OPTIONS: evil`, [alicePriv, charliePriv]), /Unrecognized or injected/);
+    console.log('[PASS] Env 6: Line injection rejected on both seal and unseal');
+
+    // Test 7: Adversarial — reject duplicate variable names
+    const dupEnv = 'API_KEY=first\nAPI_KEY=second\n';
+    assert.throws(() => sealEnvContent(dupEnv, alice.publicKey), /Duplicate environment variable/);
+    console.log('[PASS] Env 7: Duplicate variable names rejected');
+
+    // Test 8: inspect detects leaked PEM / unrecognized lines and CLI sanitizes ANSI escapes
+    const leakedSealed = `${sealedContent}\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj`;
+    const meta = inspectEnvContent(leakedSealed);
+    assert.strictEqual(meta.unrecognizedLinesCount, 1);
+
+    const ansiCustodian = generateHybridKeypair('\u001b[31mevil\u001b[0m', pass);
+    const ansiSealed = sealEnvContent('SAFE=1\n', ansiCustodian.publicKey).sealedContent;
+    const ansiFile = path.join(tmpDir, 'ansi.env.pqseal');
+    await fs.writeFile(ansiFile, ansiSealed, 'utf8');
+    const cliRes = spawnSync(process.execPath, [CLI_PATH, 'inspect', ansiFile], { encoding: 'utf8' });
+    assert.strictEqual(cliRes.status, 0, cliRes.stderr);
+    assert.ok(!cliRes.stdout.includes('\u001b'), 'CLI inspect output must strip ANSI escape sequences');
+    assert.ok(cliRes.stdout.includes('Recipients:    evil'));
+    console.log('[PASS] Env 8: inspect detects unrecognized lines & CLI strips ANSI control sequences');
+
+    console.log('\nAll pq-seal .env encryption & adversarial tests passed successfully.');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

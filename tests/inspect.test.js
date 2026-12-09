@@ -37,7 +37,7 @@ try {
     await encryptFileStream(srcPath, sealedPath, [alice, bob, charlie], { threshold: 2 });
 
     const info = await inspectFile(sealedPath);
-    assert.equal(info.format, 'pqsl-v2');
+    assert.equal(info.format, 'pqsl-v3');
     assert.equal(info.threshold.m, 2);
     assert.equal(info.threshold.n, 3);
     assert.deepEqual(info.recipients, ['alice', 'bob', 'charlie']);
@@ -62,7 +62,7 @@ try {
     const jsonRes = runCli(['inspect', sealedPath, '--json'], tmpDir);
     assert.equal(jsonRes.status, 0, jsonRes.stderr);
     const parsed = JSON.parse(jsonRes.stdout);
-    assert.equal(parsed.format, 'pqsl-v2');
+    assert.equal(parsed.format, 'pqsl-v3');
     assert.deepEqual(parsed.recipients, ['alice', 'bob', 'charlie']);
 
     console.log('[PASS] Inspect 1: Binary PQSL v2 metadata & CLI --json verified without exposing secrets');
@@ -77,7 +77,7 @@ try {
     await sealEnvFile(envPath, sealedEnvPath, [alice, bob], { threshold: 2 });
 
     const info = await inspectFile(sealedEnvPath);
-    assert.equal(info.format, 'pq-seal-env-v2');
+    assert.equal(info.format, 'pq-seal-env-v3');
     assert.equal(info.threshold.m, 2);
     assert.equal(info.threshold.n, 2);
     assert.deepEqual(info.recipients, ['alice', 'bob']);
