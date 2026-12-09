@@ -47,7 +47,8 @@
     "test:cli": "node tests/cli.test.js",
     "test:shamir": "node tests/shamir.test.js",
     "benchmark": "node tests/benchmark.js",
-    "prepublishOnly": "npm test"
+    "prepublishOnly": "npm test",
+    "build:web": "esbuild scripts/web-crypto-entry.js --bundle --format=esm --minify --outfile=docs/vendor/noble-bundle.js"
   },
   "keywords": [
     "post-quantum",

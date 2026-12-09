@@ -58,7 +58,15 @@ export function detectEnvHeaderLine(lines) {
   return null;
 }
 
+// Control characters that other .env parsers treat as line breaks (lone CR, VT, FF, NEL, LS, PS)
+// or that have no legitimate place in a comment/blank line (NUL and other C0 controls, DEL).
+// Tab (U+0009) is allowed. Lines are already split on \n / \r\n, so any remaining \r is a lone CR.
+const UNSAFE_PASSTHROUGH_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F\u0085\u2028\u2029]/;
+
 export function isBlankOrCommentEnvLine(line) {
+  // A comment/blank line carrying such characters is NOT treated as a comment: it falls through to the
+  // assignment parser and is rejected as an unrecognized/injected line (seal, unseal) or counted (inspect).
+  if (UNSAFE_PASSTHROUGH_CHARS.test(line)) return false;
   const trimmed = line.trim();
   return trimmed.length === 0 || trimmed.startsWith('#');
 }

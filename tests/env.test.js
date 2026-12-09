@@ -127,6 +127,22 @@ async function runEnvTests() {
     assert.ok(cliRes.stdout.includes('Recipients:    evil'));
     console.log('[PASS] Env 8: inspect detects unrecognized lines & CLI strips ANSI control sequences');
 
+    // Env 9: control-character smuggling inside comment/blank lines (parser differential: lone CR = newline in dotenv)
+    {
+      const sealedOk = sealEnvContent('A=1\nB=2', alice.publicKey).sealedContent;
+      const smuggled = ['# note\rEVIL=injected', '# note\u2028EVIL=injected', '# note\u0085EVIL=injected', '# note\u0000EVIL=injected', '\r', '# a\u000bEVIL=1', '# a\u000cEVIL=1'];
+      for (const bad of smuggled) {
+        assert.throws(() => unsealEnvContent(sealedOk + '\n' + bad, alicePriv), /injected|Unrecognized/i, `unseal must reject ${JSON.stringify(bad)}`);
+        assert.throws(() => sealEnvContent('A=1\n' + bad, alice.publicKey), /Unsupported or malformed/i, `seal must reject ${JSON.stringify(bad)}`);
+        const info = inspectEnvContent(sealedOk + '\n' + bad);
+        assert.ok(info.unrecognizedLinesCount >= 1, `inspect must flag ${JSON.stringify(bad)}`);
+      }
+      // Normal comments (incl. tab, CRLF files) still work
+      const okSealed = sealEnvContent('# comment\twith tab\r\nA=1\r\n\r\n# end', alice.publicKey).sealedContent;
+      assert.ok(unsealEnvContent(okSealed, alicePriv).plaintextContent.includes('A=1'));
+      console.log('[PASS] Env 9: control-character smuggling in comment/blank lines rejected (seal, unseal, inspect)');
+    }
+
     console.log('\nAll pq-seal .env encryption & adversarial tests passed successfully.');
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
