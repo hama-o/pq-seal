@@ -2,7 +2,7 @@
 
 All notable changes to `@hama-o/pq-seal` are documented in this file.
 
-## [3.9.0-rc.1] - 2026-12-10
+## [3.9.0] - 2026-12-10
 ### Security
 - **TOCTOU Race Protection on `verify-then-decrypt` (`F-10`):** `decryptFileStream` now computes the `SHA-256` digest of the exact ciphertext bytes read from the open file descriptor during decryption and verifies both `expectedSha256` and the detached hybrid signature (`verifyDigestSignature`) before `fsync`/`rename`, atomically deleting the `0600`/`wx` temp file on mismatch.
 - **Input Size Caps & Private Key Permission Warnings (`F-11`):** Enforced a `256 KiB` cap on key/signature JSON files in the CLI, a `10 MiB` cap on `.env` files/stdin (`MAX_ENV_FILE_SIZE`), and SSH-style Unix warnings on `stderr` when private key permissions are broader than `0600`.
