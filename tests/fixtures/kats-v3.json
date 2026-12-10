@@ -1,0 +1,43 @@
+{
+  "protocolVersion": "pq-seal-v3",
+  "shamir": {
+    "secretHex": "000102030405060708090a0b0c0d0e0f",
+    "sharesHex": [
+      "015a5b58595e5f5c5d5253505156575455",
+      "02b4b5b6b7b0b1b2b3bcbdbebfb8b9babb",
+      "03eeefecedeaebe8e9e6e7e4e5e2e3e0e1"
+    ]
+  },
+  "fingerprints": {
+    "kemHex": "a12f35fa0e76a2154a26025ae0c14242ef5c9fccbfc80ab27da6342455d1db6b",
+    "kemShort": "a12f:35fa:0e76:a215",
+    "signingHex": "bd9bdba566bb445ae62aacf284140d1f1a934655ebde371c29f8a61febf19749",
+    "signingShort": "bd9b:dba5:66bb:445a"
+  },
+  "xwingCombiner": {
+    "recipientId": "alice",
+    "transcriptHashHex": "ab017658500870dbc3aa3262d8e83f919e1d6e1c2c3da1f1055af7fd7f5c0647",
+    "wrappingKeyHex": "7e6f399f477de08f3f9ac9e1f7a91825f7556e6df4a31e23be9a42f1edf81d5a"
+  },
+  "streamChunk": {
+    "dekHex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+    "noncePrefixHex": "01020304050607",
+    "streamAadContextHex": "bf37dfae8a7cc6003700f867a360edc79a266bfd61c3f746874088131fa116aa",
+    "headerHashHex": "6ad9edfe35de48ffa85eef86ce86a97587121c15313165a50367131a1cd60630",
+    "chunkNonceHex": "010203040506070000000001",
+    "chunkAadHex": "6ad9edfe35de48ffa85eef86ce86a97587121c15313165a50367131a1cd606300000000001",
+    "plaintextUtf8": "pq-seal v3 KAT payload",
+    "ciphertextHex": "2295b003ce5e676b7ec6554bbaa05b90da5d6fb0d5a6",
+    "authTagHex": "b5828036a937f234a1dcf6dd19545f4f"
+  },
+  "envValue": {
+    "dekHex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+    "envAadContextHex": "8133f5cc67758a3a071d03a0f97846cd143974162c3ffbf24000a347b4abf4a2",
+    "envHeaderB64": "eyJ2ZXJzaW9uIjoicHEtc2VhbC12MyIsImZvcm1hdCI6InBxLXNlYWwtZW52LXYzIiwic3VpdGUiOiJNTC1LRU0tNzY4K1gyNTUxOStBRVMtMjU2LUdDTSIsInRocmVzaG9sZCI6eyJtIjoxLCJuIjoxfSwia2V5Q291bnQiOjEsInJlY2lwaWVudHMiOltdfQ==",
+    "envHeaderHashHex": "933c819f8864ca5333fc50daef727f480fa5555d083893e527c4f37c418dac5f",
+    "ivHex": "a1a2a3a4a5a6a7a8a9aaabac",
+    "keyName": "API_KEY",
+    "plaintextValue": "sk_live_kat_v3",
+    "token": "ENC[PQSL-v3,iv:oaKjpKWmp6ipqqus,tag:ywJe5rh8kGQqEGTzxKSCsw==,ct:ZJj4cuCSsxmtmV52Lg4=]"
+  }
+}

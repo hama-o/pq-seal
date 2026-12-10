@@ -16,9 +16,9 @@ jobs:
       matrix:
         node-version: [20.x, 22.x]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ matrix.node-version }}
       - run: npm ci
@@ -27,8 +27,8 @@ jobs:
   verify-supply-chain:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
       - run: npm ci
@@ -42,8 +42,8 @@ jobs:
   test-action:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
       - run: npm ci
@@ -55,21 +55,19 @@ jobs:
           node src/cli.js keygen ci-old --passphrase-file old.pass
           node src/cli.js keygen ci-new --passphrase-file new.pass
           printf "DB_URL=postgres://secret\nAPI_KEY=pq_live_123\n" > sample.env
-      - name: Seal .env using pq-seal Action
+      - name: Seal .env using pq-seal Action (default local)
         uses: ./
         with:
           command: seal-env
           input: sample.env
           keys: ci-old.pub.json
           output: sample.env.pqseal
-          package-version: local
       - name: Inspect sealed .env using pq-seal Action
         uses: ./
         with:
           command: inspect
           input: sample.env.pqseal
           json: 'true'
-          package-version: local
       - name: Rotate .env in-place using pq-seal Action
         uses: ./
         with:
@@ -79,7 +77,6 @@ jobs:
           new-keys: ci-new.pub.json
           in-place: 'true'
           passphrase-file: old.pass
-          package-version: local
       - name: Unseal rotated .env using pq-seal Action
         uses: ./
         with:
@@ -88,6 +85,5 @@ jobs:
           keys: ci-new.priv.json
           output: sample.restored.env
           passphrase-file: new.pass
-          package-version: local
       - name: Verify round-trip
         run: diff -u sample.env sample.restored.env

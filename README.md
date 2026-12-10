@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![GitHub Marketplace](https://img.shields.io/badge/Marketplace-pq--seal-blue?logo=github)](https://github.com/marketplace/actions/pq-seal-post-quantum-secret-sealing)
 
-> **Live Web UI (100% Client-Side, Local Bundle):** [Try pq-seal online](https://hama-o.github.io/pq-seal/) | **Protocol Spec:** [SPEC.md](SPEC.md) | **Self-Audit:** [AUDIT.md](AUDIT.md) | **Security Policy:** [SECURITY.md](SECURITY.md)
+> **Live Web UI (100% Client-Side, Local Bundle):** [Try pq-seal online](https://hama-o.github.io/pq-seal/) | **Protocol Spec & KATs:** [SPEC.md](SPEC.md) | **Threat Model:** [THREAT_MODEL.md](THREAT_MODEL.md) | **Self-Audit:** [AUDIT.md](AUDIT.md) | **Security Policy:** [SECURITY.md](SECURITY.md) | **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 
 **Post-Quantum Threshold Secret Sealing & Hybrid File Encryption.**
 `pq-seal` protects critical files (`.env`, backups, vault archives) against *Harvest Now, Decrypt Later* quantum attacks while enforcing **M-of-N Separation of Duties**—ensuring no single custodian can recover a sealed secret alone.
@@ -23,23 +23,24 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
    Optional Detached Hybrid Signature (ML-DSA-65 / FIPS 204 + Ed25519, signed timestamp)
 ```
 
-## Key Features (v3.8.0)
+## Key Features (v3.9.0)
 - **M-of-N Post-Quantum Threshold Sealing:** Split recovery authority across `N` custodians requiring any `M` to cooperate (`2 <= M <= N <= 255`), using branchless, table-free `GF(2^8)` Shamir arithmetic.
-- **Hardened Hybrid KEM (`pq-seal-v3`):** Combines `ML-KEM-768 + X25519` with X-Wing-style transcript hashing (`ephPub || recPub || pqCt || recPqPub`) and header-context AAD binding (retains full backward compatibility for reading legacy `pq-seal-v2` files).
-- **Hybrid Digital Signatures (`ML-DSA-65 + Ed25519`):** Supports **Encrypt-then-Sign** and **Verify-then-Decrypt** with strict AND verification, mandatory `signerId` matching, and authenticated `signedAt` timestamps.
-- **Fail-Closed, Git-Diff-Friendly `.env` Sealing:** Encrypts only `.env` values while keeping variable names and comments readable. Rejects multiline/unclosed-quote values (e.g., raw PEM blocks), duplicate keys, and injected lines; protects against key-swapping (via `keyName` AAD) and silent variable deletion (via authenticated `keyCount`).
+- **Hardened Hybrid KEM (`pq-seal-v3`):** Combines `ML-KEM-768 + X25519` with X-Wing-style transcript hashing (`ephPub || recPub || pqCt || recPqPub`) and header-context AAD binding, with immutable `v3.7.0` fixtures verifying backward compatibility for legacy `pq-seal-v2` files.
+- **TOCTOU-Safe Hybrid Signatures (`ML-DSA-65 + Ed25519`):** Supports **Encrypt-then-Sign** and **Verify-then-Decrypt** with mandatory `signerId` matching, authenticated `signedAt` timestamps, and in-pass ciphertext `SHA-256` verification before atomic `fsync`/`rename`.
+- **Public Key Fingerprints & Pinning:** Compute deterministic `SHA-256` key fingerprints (`pq-seal fingerprint`) and enforce out-of-band key verification via `--expect-fp <sha256>` across `encrypt`, `seal-env`, `rotate`, `rotate-env`, `verify`, and `decrypt --verify`.
+- **Fail-Closed, Git-Diff-Friendly `.env` Sealing:** Encrypts only `.env` values while keeping variable names and comments readable. Rejects multiline/unclosed-quote values (e.g., raw PEM blocks), duplicate keys, injected lines, and control-character smuggling (`F-09`); enforces a `10 MiB` cap and protects against key-swapping (`keyName` AAD) and silent deletion (`keyCount`).
 - **Binary Streaming Format (`PQSL v3`) & Unix Piping:** Constant-memory chunked encryption with `stdin`/`stdout` (`-`) support, strict parser bounds, atomic `wx` + `0o600` + `fsync` writes, header binding, reordering protection, and truncation detection.
-- **Hardened CLI & Keys at Rest:** Private keys (`*.priv.json`, `*.sign.priv.json`) are protected with `scrypt` + `AES-256-GCM`, overwrite-protected (`wx` + `0o600`), with hidden interactive passphrase prompts and `--passphrase-file` (`chmod 600` enforced on Unix).
-- **Safe Metadata Inspection (`inspect`):** Inspect `M-of-N` threshold policies, recipient IDs, and sealed `.env` key names without a private key (`--json` supported), with unrecognized-line warnings and ANSI terminal-injection sanitization.
-- **Zero-Plaintext Key Rotation:** Revoke departed custodians and rotate DEKs in place (`rotate` / `rotate-env --in-place`) with `fsync` durability and `.pqsig` invalidation warnings.
-- **Zero-Server Web UI (Vendored Local Bundle):** 100% client-side browser app with locally bundled `@noble/*` cryptography (zero external CDN requests) and strict `Content-Security-Policy`, compatible with `PQSL v3` and legacy `v2` CLI formats.
-- **TypeScript & CI/CD Ready:** Ships with CI-verified `index.d.ts` definitions and an official GitHub Action supporting `encrypt`, `decrypt`, `rotate`, `seal-env`, `unseal-env`, `rotate-env`, `sign`, `verify`, and `inspect`.
+- **Hardened CLI & Keys at Rest:** Private keys (`*.priv.json`, `*.sign.priv.json`) are protected with `scrypt` + `AES-256-GCM`, overwrite-protected (`wx` + `0o600`), bounded to `256 KiB` before `JSON.parse`, with Unix permission warnings (`> 0600`), hidden interactive passphrase prompts, and `--passphrase-file` (`chmod 600` enforced on Unix).
+- **Safe Metadata Inspection (`inspect`) & Zero-Plaintext Rotation:** Inspect `M-of-N` policies and `.env` key names without a private key (`--json` supported) with ANSI sanitization, and rotate/revoke custodians in place (`rotate` / `rotate-env --in-place`) with `fsync` durability and `.pqsig` invalidation warnings.
+- **Zero-Server Web UI (Strict CSP, Zero `'unsafe-inline'`):** 100% client-side browser app with locally bundled `@noble/*` cryptography (zero external CDNs), DOM-free crypto module (`docs/pqseal-web.js`), strict `script-src 'self'; style-src 'self'; connect-src 'none'` CSP, `100 MiB` browser file cap, and automated `CLI ↔ Web` interoperability tests in CI.
+- **TypeScript, Supply-Chain & CI/CD Ready:** Ships with CI-verified `index.d.ts`, deterministic KATs in `SPEC.md`, SHA-pinned GitHub Actions, OIDC Trusted Publishing (`npm publish --provenance`), and an official GitHub Action executing from its pinned lockfile.
 
 ## Roadmap
 - [x] **v2.0.0 – v2.3.0:** `scrypt` private keys, `PQSL v2` binary streaming, M-of-N Shamir threshold sharing, hybrid signatures (`ML-DSA-65` + `Ed25519`), and client-side Web UI.
 - [x] **v3.0.0 – v3.4.0:** Formal `SPEC.md`, `AUDIT.md`, parser hardening & fuzzing, `.env` value sealing, zero-plaintext key rotation, npm package (`@hama-o/pq-seal`), and official GitHub Action.
 - [x] **v3.5.0 – v3.7.0:** TypeScript definitions (`index.d.ts`), CodeQL hardening, hidden passphrase prompts, `--passphrase-file`, table-free `GF(2^8)` Shamir, `inspect`, and `stdin`/`stdout` piping.
-- [x] **v3.8.0:** Protocol `pq-seal-v3` (X-Wing-style Hybrid KEM transcript binding, share context AAD, signed `signedAt`, full `v2` read compatibility), fail-closed `.env` parser (blocks multiline leaks, line injection & silent deletion), unified `inspect` + ANSI sanitization, `fsync` rotation durability, and zero-CDN locally bundled Web UI with strict CSP.
+- [x] **v3.8.0 – v3.8.1:** Protocol `pq-seal-v3` (X-Wing KEM binding, share context AAD, signed `signedAt`, `v2` compatibility), fail-closed `.env` parser + control-char smuggling fix (`F-09`), local Web UI bundle with reproducible CI diff checks, and lockfile-pinned GitHub Action defaults.
+- [x] **v3.9.0:** TOCTOU-safe `verify-then-decrypt`, key/signature/`env` size caps & Unix key permission warnings, `fingerprint` & `--expect-fp` pinning, zero-`'unsafe-inline'` Web UI with DOM-free `CLI ↔ Web` CI interop tests, immutable `v3.7.0` compat fixtures, `THREAT_MODEL.md`, deterministic `SPEC.md` KATs, SHA-pinned CI, and OIDC Trusted Publishing (`--provenance`).
 
 ## Installation (npm)
 ```bash
@@ -128,6 +129,17 @@ tar -czf - ./data | pq-seal encrypt - alice.pub.json,bob.pub.json backup.tar.gz.
 # Stream decrypted output to stdout (status messages go to stderr)
 pq-seal decrypt backup.tar.gz.pqseal alice.priv.json,bob.priv.json - --passphrase-file alice.pass,bob.pass | tar -xzf -
 ```
+### 7. Public Key Fingerprints & Pinning (`fingerprint` & `--expect-fp`)
+```bash
+# Compute deterministic SHA-256 fingerprint for KEM or signing public keys
+pq-seal fingerprint alice.pub.json
+pq-seal fingerprint alice.pub.json,bob.pub.json --json
+
+# Pin recipient public key fingerprint during sealing (aborts on mismatch)
+pq-seal seal-env .env alice.pub.json .env.pqseal --expect-fp sha256:<64-hex-chars>
+
+# Pin signer public key fingerprint during verify-then-decrypt
+pq-seal decrypt vault.pqseal alice.priv.json recovered.env --verify officer.sign.pub.json --expect-fp sha256:<64-hex-chars>
 
 ## Programmatic API (Node.js ESM)
 ```javascript
@@ -159,7 +171,7 @@ Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
 | **Quantum Resistant?** | Yes (NIST FIPS 203) | No (Vulnerable to Shor's Algorithm) |
 
 ## Security & Audit Status
-This project has completed an internal self-audit with documented findings and remediations ([AUDIT.md](AUDIT.md)) and formal protocol specification ([SPEC.md](SPEC.md)), but has **not** undergone an independent third-party cryptographic audit. See [SECURITY.md](SECURITY.md) before using for high-value production secrets.
+This project has completed an internal self-audit with documented findings and remediations ([AUDIT.md](AUDIT.md)), a formal protocol specification with deterministic Known-Answer Tests ([SPEC.md](SPEC.md)), and an explicit threat model ([THREAT_MODEL.md](THREAT_MODEL.md)), but has **not** undergone an independent third-party cryptographic audit. See [SECURITY.md](SECURITY.md) before using for high-value production secrets.
 
 ## GitHub Actions (CI/CD)
 Decrypt `.env.pqseal`, rotate keys, inspect metadata, or verify & decrypt build artifacts in one step:

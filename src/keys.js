@@ -23,7 +23,10 @@ const ML_KEM_768_CT_LEN = 1088;
 const SALT_LEN = 32;
 const IV_LEN = 12;
 const TAG_LEN = 16;
-
+const ED25519_SPKI_LEN = 44;
+const ML_DSA_65_PUB_LEN = 1952;
+const FP_KEM_DOMAIN = Buffer.from('pq-seal:fp:kem:ML-KEM-768+X25519:', 'utf8');
+const FP_SIG_DOMAIN = Buffer.from('pq-seal:fp:sig:ML-DSA-65+Ed25519:', 'utf8');
 function buildKeyAtRestAAD(version) {
   return Buffer.from(`${version}:private-key:scrypt-aes256gcm`, 'utf8');
 }
@@ -299,4 +302,60 @@ export function unwrapSecret(recipientEntry, unlockedPrivateKey, options = {}) {
     ikm.fill(0);
     wrappingKey.fill(0);
   }
+}
+export function computePublicKeyFingerprint(pubKey) {
+  if (!pubKey || typeof pubKey !== 'object') {
+    throw new Error('Invalid public key object.');
+  }
+
+  let keyType;
+  let digest;
+  if (pubKey.type === 'signing-public-key') {
+    const edBytes = assertBase64ByteLength(pubKey.ed25519, ED25519_SPKI_LEN, 'signingPublicKey.ed25519');
+    const pqBytes = assertBase64ByteLength(pubKey.ml_dsa65, ML_DSA_65_PUB_LEN, 'signingPublicKey.ml_dsa65');
+    digest = crypto.createHash('sha256').update(FP_SIG_DOMAIN).update(edBytes).update(pqBytes).digest();
+    keyType = 'signing';
+  } else {
+    validateHybridPublicKey(pubKey);
+    const xBytes = assertBase64ByteLength(pubKey.x25519, X25519_SPKI_LEN, 'publicKey.x25519');
+    const pqBytes = assertBase64ByteLength(pubKey.ml_kem768, ML_KEM_768_PUB_LEN, 'publicKey.ml_kem768');
+    digest = crypto.createHash('sha256').update(FP_KEM_DOMAIN).update(xBytes).update(pqBytes).digest();
+    keyType = 'kem';
+  }
+
+  const hex = digest.toString('hex');
+  const short = hex.slice(0, 16).match(/.{1,4}/g).join(':');
+  return {
+    id: pubKey.id || 'default',
+    keyType,
+    algorithm: 'sha256',
+    hex,
+    short,
+    fingerprint: `sha256:${hex}`,
+  };
+}
+
+export function normalizeFingerprintHex(expectedFp) {
+  if (typeof expectedFp !== 'string' || expectedFp.trim().length === 0) {
+    throw new Error('Expected fingerprint must be a non-empty string.');
+  }
+  const normalized = expectedFp
+    .trim()
+    .replace(/^sha256:/i, '')
+    .replace(/[:\s]/g, '')
+    .toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalized)) {
+    throw new Error(
+      `Invalid fingerprint format "${expectedFp}": expected a full 64-character SHA-256 hex digest (optionally prefixed with "sha256:").`
+    );
+  }
+  return normalized;
+}
+
+export function matchesFingerprint(actualHex, expectedFp) {
+  const expectedHex = normalizeFingerprintHex(expectedFp);
+  if (typeof actualHex !== 'string' || !/^[0-9a-f]{64}$/i.test(actualHex)) {
+    return false;
+  }
+  return crypto.timingSafeEqual(Buffer.from(actualHex, 'hex'), Buffer.from(expectedHex, 'hex'));
 }

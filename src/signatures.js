@@ -182,7 +182,10 @@ export async function signFileStream(filePath, unlockedSignPriv) {
   };
 }
 
-export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
+export function verifyDigestSignature(actualDigest, sigEnvelope, signerPubKey) {
+  if (!Buffer.isBuffer(actualDigest) || actualDigest.length !== 32) {
+    throw new Error('actualDigest must be a 32-byte SHA-256 Buffer.');
+  }
   if (
     !sigEnvelope ||
     !SUPPORTED_PROTOCOL_VERSIONS.includes(sigEnvelope.version) ||
@@ -210,7 +213,6 @@ export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
     return { valid: false, reason: 'Signature envelope is missing a valid "signedAt" timestamp.' };
   }
 
-  const actualDigest = await hashFileStream(filePath);
   if (typeof sigEnvelope.fileSha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sigEnvelope.fileSha256)) {
     return { valid: false, reason: 'Invalid fileSha256 format in signature envelope.' };
   }
@@ -247,4 +249,19 @@ export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
   }
 
   return { valid: true, signerId, fileSha256: sigEnvelope.fileSha256 };
+}
+
+export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
+  if (
+    !sigEnvelope ||
+    !SUPPORTED_PROTOCOL_VERSIONS.includes(sigEnvelope.version) ||
+    sigEnvelope.type !== 'pq-seal-signature'
+  ) {
+    throw new Error('Invalid or unsupported signature envelope.');
+  }
+  if (!signerPubKey || signerPubKey.type !== 'signing-public-key') {
+    throw new Error('Provided public key is not a pq-seal signing public key.');
+  }
+  const actualDigest = await hashFileStream(filePath);
+  return verifyDigestSignature(actualDigest, sigEnvelope, signerPubKey);
 }

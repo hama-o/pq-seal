@@ -104,10 +104,21 @@ export interface EncryptStreamResult {
   threshold: ThresholdPolicy;
 }
 
+export interface DecryptFileStreamOptions {
+  /** Optional expected 64-char hex or 32-byte Buffer SHA-256 of the ciphertext (TOCTOU guard). */
+  expectedSha256?: string | Buffer;
+  /** Optional detached signature + public key verified against the in-pass ciphertext digest before rename. */
+  verify?: {
+    sigEnvelope: SignatureEnvelope;
+    signerPubKey: SigningPublicKey;
+  };
+}
+
 export interface DecryptStreamResult {
   bytesDecrypted: number;
   chunks: number;
   threshold: ThresholdPolicy;
+  fileSha256?: string;
 }
 
 export interface RotateStreamResult {
@@ -115,6 +126,16 @@ export interface RotateStreamResult {
   chunks: number;
   oldThreshold: ThresholdPolicy;
   newThreshold: ThresholdPolicy;
+  invalidatedSignature?: string | null;
+}
+
+export interface PublicKeyFingerprint {
+  id: string;
+  keyType: 'kem' | 'signing';
+  algorithm: 'sha256';
+  hex: string;
+  short: string;
+  fingerprint: string;
 }
 
 export interface VerifyResult {
@@ -161,9 +182,14 @@ export interface RotateEnvResult {
 
 // --- Protocol Constants ---
 export declare const PROTOCOL_VERSION: string;
+export declare const LEGACY_PROTOCOL_VERSION: string;
+export declare const SUPPORTED_PROTOCOL_VERSIONS: string[];
 export declare const ENV_HEADER_PREFIX: string;
+export declare const LEGACY_ENV_HEADER_PREFIX: string;
+export declare const MAX_ENV_FILE_SIZE: number;
 export declare const MAGIC: Buffer;
 export declare const FORMAT_VERSION: number;
+export declare const LEGACY_FORMAT_VERSION: number;
 export declare const DEFAULT_CHUNK_SIZE: number;
 export declare const MIN_CHUNK_SIZE: number;
 export declare const MAX_CHUNK_SIZE: number;
@@ -205,7 +231,12 @@ export declare function unwrapSecret(
   recipientEntry: WrappedRecipient,
   unlockedPrivateKey: UnlockedPrivateKey
 ): Buffer;
+export declare function computePublicKeyFingerprint(
+  pubKey: HybridPublicKey | SigningPublicKey
+): PublicKeyFingerprint;
 
+export declare function normalizeFingerprintHex(expectedFp: string): string;
+export declare function matchesFingerprint(actualHex: string, expectedFp: string): boolean;
 // --- Shamir Secret Sharing over GF(2^8) ---
 export declare function splitSecret(secret: Buffer, m: number, n: number): Buffer[];
 export declare function combineShares(shares: Buffer[]): Buffer;
@@ -221,7 +252,8 @@ export declare function encryptFileStream(
 export declare function decryptFileStream(
   inputPath: string,
   outputPath: string,
-  unlockedKeys: UnlockedPrivateKey | UnlockedPrivateKey[]
+  unlockedKeys: UnlockedPrivateKey | UnlockedPrivateKey[],
+  options?: DecryptFileStreamOptions
 ): Promise<DecryptStreamResult>;
 
 export declare function rotateFileStream(
@@ -249,7 +281,11 @@ export declare function signFileStream(
   inputPath: string,
   unlockedSigningKey: UnlockedSigningKey
 ): Promise<SignatureEnvelope>;
-
+export declare function verifyDigestSignature(
+  actualDigest: Buffer,
+  signatureEnvelope: SignatureEnvelope,
+  signingPublicKey: SigningPublicKey
+): VerifyResult;
 export declare function verifyFileStream(
   inputPath: string,
   signatureEnvelope: SignatureEnvelope,

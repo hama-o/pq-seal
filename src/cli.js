@@ -20,9 +20,13 @@ import {
   rotateFileStream,
   rotateEnvFile,
   inspectFile,
+  computePublicKeyFingerprint,
+  matchesFingerprint,
+  MAX_ENV_FILE_SIZE,
 } from './crypto.js';
 
 const BOOLEAN_FLAGS = new Set(['in-place', 'help', 'version', 'json']);
+const MAX_JSON_FILE_SIZE = 256 * 1024; // 256 KiB cap for key and signature JSON files
 const PKG_VERSION = JSON.parse(
   fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')
 ).version;
@@ -41,8 +45,13 @@ Usage:
   pq-seal unseal-env <in.env.pqseal|-> <privKey1[,privKey2,...]> <out.env|-> [--passphrase-file <f1[,f2,...]>]
   pq-seal rotate-env <in.env.pqseal> <oldPrivKeys> <newPubKeys> [out.env.pqseal] [--threshold <M>] [--passphrase-file <f1[,f2,...]>] [--in-place]
   pq-seal sign <file> <signPrivKey> [out.pqsig] [--passphrase-file <file>]
-  pq-seal verify <file> <sig.pqsig> <signPubKey>
+  pq-seal verify <file> <sig.pqsig> <signPubKey> [--expect-fp <sha256>]
   pq-seal inspect <file> [--json]
+  pq-seal fingerprint <pubKey1[,pubKey2,...]> [--json]
+
+Key verification:
+  Use --expect-fp <fp1[,fp2,...]> with encrypt, seal-env, rotate, rotate-env, verify, or decrypt --verify
+  to pin recipient/signer public key SHA-256 fingerprints before use.
 
 Passphrase input (recommended order):
   1. Interactive hidden prompt (default when no passphrase option is given)
@@ -156,12 +165,85 @@ function readPipedLine() {
   });
 }
 
-async function readStdinUtf8() {
+async function readStdinUtf8(maxBytes = MAX_ENV_FILE_SIZE) {
   const chunks = [];
+  let totalBytes = 0;
   for await (const chunk of process.stdin) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > maxBytes) {
+      throw new Error(`stdin input exceeds maximum allowed size (${maxBytes} bytes).`);
+    }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readBoundedEnvFile(filePath) {
+  const stat = await fs.promises.stat(filePath);
+  if (stat.size > MAX_ENV_FILE_SIZE) {
+    throw new Error(`Env file "${filePath}" (${stat.size} bytes) exceeds MAX_ENV_FILE_SIZE (${MAX_ENV_FILE_SIZE} bytes).`);
+  }
+  return fs.promises.readFile(filePath, 'utf8');
+}
+
+function readBoundedJsonFile(filePath, label = 'JSON file', { warnPermissions = false } = {}) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (err) {
+    throw new Error(`Cannot access ${label} "${filePath}": ${err.code || err.message}`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`${label} path "${filePath}" is not a regular file.`);
+  }
+  if (stat.size === 0 || stat.size > MAX_JSON_FILE_SIZE) {
+    throw new Error(
+      `${label} "${filePath}" size (${stat.size} bytes) exceeds safe bounds [1..${MAX_JSON_FILE_SIZE}].`
+    );
+  }
+  if (warnPermissions && process.platform !== 'win32') {
+    const mode = stat.mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+      process.stderr.write(
+        `[!] Warning: Private key file "${filePath}" has overly broad permissions (0${mode.toString(8)}). ` +
+        `Recommended: chmod 600 "${filePath}".\n`
+      );
+    }
+  }
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    throw new Error(`Malformed JSON in ${label} "${filePath}".`);
+  }
+}
+
+function verifyExpectedFingerprints(pubKeys, expectFpFlag) {
+  if (expectFpFlag === undefined) return;
+  const expectedList = expectFpFlag.split(',').map((s) => s.trim()).filter(Boolean);
+  if (expectedList.length !== pubKeys.length) {
+    throw new Error(
+      `Expected ${pubKeys.length} fingerprint(s) in --expect-fp to match ${pubKeys.length} public key(s), got ${expectedList.length}.`
+    );
+  }
+  for (let i = 0; i < pubKeys.length; i++) {
+    const actual = computePublicKeyFingerprint(pubKeys[i]);
+    if (!matchesFingerprint(actual.hex, expectedList[i])) {
+      throw new Error(
+        `Public key fingerprint mismatch for "${sanitizeTerminalText(actual.id)}": ` +
+        `got ${actual.fingerprint}, expected ${expectedList[i]}.`
+      );
+    }
+  }
+}
+
+function formatRecipientSummary(pubKeys) {
+  return pubKeys
+    .map((k) => {
+      const fp = computePublicKeyFingerprint(k);
+      return `${sanitizeTerminalText(fp.id)} (${fp.short})`;
+    })
+    .join(', ');
 }
 
 function writeStdoutUtf8(text) {
@@ -348,7 +430,9 @@ async function unlockCustodianKeys(privKeysArg, flags, { stdinInUse = false } = 
   if (privKeyPaths.length === 0) {
     throw new Error('At least one private key path is required.');
   }
-  const encryptedPrivs = privKeyPaths.map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
+  const encryptedPrivs = privKeyPaths.map((p) =>
+    readBoundedJsonFile(p, 'private key file', { warnPermissions: true })
+  );
 
   const flagPassFiles = flags['passphrase-file'] !== undefined
     ? flags['passphrase-file'].split(',').map((s) => s.trim()).filter(Boolean)
@@ -433,7 +517,7 @@ function loadPublicKeys(pubKeysArg) {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
-    .map((p) => JSON.parse(fs.readFileSync(p, 'utf8')));
+    .map((p) => readBoundedJsonFile(p, 'public key file'));
 }
 
 async function main() {
@@ -502,6 +586,7 @@ async function main() {
       }
 
       const pubKeys = loadPublicKeys(pubKeysArg);
+      verifyExpectedFingerprints(pubKeys, flags['expect-fp']);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
       let res;
 
@@ -518,14 +603,14 @@ async function main() {
         res = await encryptStream(rs, process.stdout, pubKeys, { threshold });
       }
 
-      const ids = pubKeys.map((k) => k.id).join(', ');
+      const ids = formatRecipientSummary(pubKeys);
       logInfo(
         `[+] Sealed ${inputFile} (${res.bytesEncrypted} bytes, ${res.chunks} chunks) with ${res.threshold.m}-of-${res.threshold.n} [${ids}] -> ${outputFile}`,
         toStdout
       );
 
       if (flags.sign) {
-        const encSignPriv = JSON.parse(fs.readFileSync(flags.sign, 'utf8'));
+        const encSignPriv = readBoundedJsonFile(flags.sign, 'signing private key file', { warnPermissions: true });
         const signPass = await resolveSinglePassphrase(
           flags['sign-passphrase'],
           flags['sign-passphrase-file'],
@@ -552,21 +637,34 @@ async function main() {
       if (fromStdin && flags.verify) {
         throw new Error('Cannot use --verify when reading ciphertext from stdin ("-").');
       }
+      if (!flags.verify && flags['expect-fp'] !== undefined) {
+        throw new Error('--expect-fp on decrypt requires --verify <signPub>.');
+      }
 
+      let decryptOpts = {};
       if (flags.verify) {
         const sigPath = flags.sig || `${inputFile}.pqsig`;
-        const sigEnvelope = JSON.parse(fs.readFileSync(sigPath, 'utf8'));
-        const signPub = JSON.parse(fs.readFileSync(flags.verify, 'utf8'));
+        const sigEnvelope = readBoundedJsonFile(sigPath, 'signature file');
+        const signPub = readBoundedJsonFile(flags.verify, 'signing public key file');
+        verifyExpectedFingerprints([signPub], flags['expect-fp']);
         const vRes = await verifyFileStream(inputFile, sigEnvelope, signPub);
         if (!vRes.valid) throw new Error(`Signature verification failed before decryption: ${vRes.reason}`);
-        logInfo(`[+] Verified hybrid signature (ML-DSA-65 + Ed25519) from "${vRes.signerId}"`, toStdout);
+        const signFp = computePublicKeyFingerprint(signPub);
+        logInfo(
+          `[+] Verified hybrid signature (ML-DSA-65 + Ed25519) from "${sanitizeTerminalText(vRes.signerId)}" (${signFp.short})`,
+          toStdout
+        );
+        decryptOpts = {
+          expectedSha256: vRes.fileSha256,
+          verify: { sigEnvelope, signerPubKey: signPub },
+        };
       }
 
       const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags, { stdinInUse: fromStdin });
       let res;
 
       if (!fromStdin && !toStdout) {
-        res = await decryptFileStream(inputFile, outputFile, unlockedKeys);
+        res = await decryptFileStream(inputFile, outputFile, unlockedKeys, decryptOpts);
       } else if (fromStdin && toStdout) {
         res = await decryptStream(process.stdin, process.stdout, unlockedKeys);
       } else if (fromStdin) {
@@ -592,10 +690,11 @@ async function main() {
       }
       const oldUnlocked = await unlockCustodianKeys(oldPrivArg, flags);
       const newPubKeys = loadPublicKeys(newPubArg);
+      verifyExpectedFingerprints(newPubKeys, flags['expect-fp']);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
 
       const res = await rotateFileStream(inputFile, outputFile, oldUnlocked, newPubKeys, { threshold, inPlace });
-      const newIds = newPubKeys.map((k) => k.id).join(', ');
+      const newIds = formatRecipientSummary(newPubKeys);
       console.log(
         `[+] Rotated ${inputFile} (${res.bytesRotated} bytes, ${res.chunks} chunks) ` +
         `from ${res.oldThreshold.m}-of-${res.oldThreshold.n} -> ${res.newThreshold.m}-of-${res.newThreshold.n} [${newIds}] -> ${outputFile}`
@@ -614,13 +713,14 @@ async function main() {
       const fromStdin = inputFile === '-';
       const toStdout = outputFile === '-';
       const pubKeys = loadPublicKeys(pubKeysArg);
+      verifyExpectedFingerprints(pubKeys, flags['expect-fp']);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
 
       let res;
       if (!fromStdin && !toStdout) {
         res = await sealEnvFile(inputFile, outputFile, pubKeys, { threshold });
       } else {
-        const content = fromStdin ? await readStdinUtf8() : await fs.promises.readFile(inputFile, 'utf8');
+        const content = fromStdin ? await readStdinUtf8() : await readBoundedEnvFile(inputFile);
         res = sealEnvContent(content, pubKeys, { threshold });
         if (toStdout) {
           await writeStdoutUtf8(res.sealedContent);
@@ -629,8 +729,9 @@ async function main() {
         }
       }
 
+      const ids = formatRecipientSummary(pubKeys);
       logInfo(
-        `[+] Sealed ${res.encryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n}, git-diff friendly) -> ${outputFile}`,
+        `[+] Sealed ${res.encryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n} [${ids}], git-diff friendly) -> ${outputFile}`,
         toStdout
       );
     } else if (command === 'unseal-env') {
@@ -647,7 +748,7 @@ async function main() {
       if (!fromStdin && !toStdout) {
         res = await unsealEnvFile(inputFile, outputFile, unlockedKeys);
       } else {
-        const content = fromStdin ? await readStdinUtf8() : await fs.promises.readFile(inputFile, 'utf8');
+        const content = fromStdin ? await readStdinUtf8() : await readBoundedEnvFile(inputFile);
         res = unsealEnvContent(content, unlockedKeys);
         if (toStdout) {
           await writeStdoutUtf8(res.plaintextContent);
@@ -670,10 +771,11 @@ async function main() {
       }
       const oldUnlocked = await unlockCustodianKeys(oldPrivArg, flags);
       const newPubKeys = loadPublicKeys(newPubArg);
+      verifyExpectedFingerprints(newPubKeys, flags['expect-fp']);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
 
       const res = await rotateEnvFile(inputFile, outputFile, oldUnlocked, newPubKeys, { threshold, inPlace });
-      const newIds = newPubKeys.map((k) => k.id).join(', ');
+      const newIds = formatRecipientSummary(newPubKeys);
       console.log(
         `[+] Rotated ${res.rotatedCount} .env keys ` +
         `from ${res.oldThreshold.m}-of-${res.oldThreshold.n} -> ${res.newThreshold.m}-of-${res.newThreshold.n} [${newIds}] -> ${outputFile}`
@@ -689,7 +791,7 @@ async function main() {
         showHelp();
         process.exit(1);
       }
-      const encSignPriv = JSON.parse(fs.readFileSync(signPrivFile, 'utf8'));
+      const encSignPriv = readBoundedJsonFile(signPrivFile, 'signing private key file', { warnPermissions: true });
       const pass = await resolveSinglePassphrase(
         flags.passphrase,
         flags['passphrase-file'],
@@ -706,14 +808,33 @@ async function main() {
         showHelp();
         process.exit(1);
       }
-      const sigEnvelope = JSON.parse(fs.readFileSync(sigFile, 'utf8'));
-      const signPub = JSON.parse(fs.readFileSync(signPubFile, 'utf8'));
+      const sigEnvelope = readBoundedJsonFile(sigFile, 'signature file');
+      const signPub = readBoundedJsonFile(signPubFile, 'signing public key file');
+      verifyExpectedFingerprints([signPub], flags['expect-fp']);
       const res = await verifyFileStream(inputFile, sigEnvelope, signPub);
       if (!res.valid) {
         console.error(`[!] INVALID SIGNATURE: ${res.reason}`);
         process.exit(1);
       }
-      console.log(`[+] VALID hybrid signature (ML-DSA-65 + Ed25519) by "${res.signerId}" (SHA-256: ${res.fileSha256})`);
+      const signFp = computePublicKeyFingerprint(signPub);
+      console.log(
+        `[+] VALID hybrid signature (ML-DSA-65 + Ed25519) by "${sanitizeTerminalText(res.signerId)}" (${signFp.short}, SHA-256: ${res.fileSha256})`
+      );
+    } else if (command === 'fingerprint') {
+      const [pubKeysArg] = positional;
+      if (!pubKeysArg) {
+        showHelp();
+        process.exit(1);
+      }
+      const pubKeys = loadPublicKeys(pubKeysArg);
+      const results = pubKeys.map((k) => computePublicKeyFingerprint(k));
+      if (flags.json) {
+        console.log(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
+      } else {
+        for (const fp of results) {
+          console.log(`${sanitizeTerminalText(fp.id)} [${fp.keyType}]: ${fp.fingerprint} (${fp.short})`);
+        }
+      }
     } else if (command === 'inspect') {
       const [inputFile] = positional;
       if (!inputFile) {

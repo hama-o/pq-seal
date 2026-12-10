@@ -9,7 +9,7 @@ import {
   assertBase64ByteLength,
 } from './keys.js';
 import { splitSecret, combineShares } from './shamir.js';
-
+import { verifyDigestSignature } from './signatures.js';
 export const MAGIC = Buffer.from('PQSL', 'ascii');
 export const FORMAT_VERSION = 0x03;
 export const LEGACY_FORMAT_VERSION = 0x02;
@@ -515,7 +515,16 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
 /**
  * Decrypts and authenticates a pq-seal v3 (or legacy v2) binary streaming file atomically.
  */
-export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput) {
+/**
+ * Decrypts and authenticates a pq-seal v3 (or legacy v2) binary streaming file atomically.
+ *
+ * Options:
+ * - expectedSha256: optional 64-char hex string or 32-byte Buffer; verified against the exact
+ *   ciphertext bytes read from the open file descriptor before fsync/rename (TOCTOU protection).
+ * - verify: optional { sigEnvelope, signerPubKey }; verifies the hybrid signature against the
+ *   in-pass ciphertext digest before fsync/rename.
+ */
+export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput, options = {}) {
   assertDistinctPaths(inputPath, outputPath);
 
   const unlockedKeys = Array.isArray(unlockedKeysInput) ? unlockedKeysInput : [unlockedKeysInput];
@@ -525,6 +534,17 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
   let success = false;
   let dek;
 
+  let expectedDigestBuf = null;
+  if (options.expectedSha256 !== undefined) {
+    if (Buffer.isBuffer(options.expectedSha256) && options.expectedSha256.length === 32) {
+      expectedDigestBuf = options.expectedSha256;
+    } else if (typeof options.expectedSha256 === 'string' && /^[0-9a-f]{64}$/i.test(options.expectedSha256)) {
+      expectedDigestBuf = Buffer.from(options.expectedSha256, 'hex');
+    } else {
+      throw new Error('Invalid expectedSha256 option: expected a 32-byte Buffer or 64-character hex string.');
+    }
+  }
+
   try {
     inHandle = await fs.open(inputPath, 'r');
     const { size: fileSize } = await inHandle.stat();
@@ -533,7 +553,13 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
       throw new Error('Invalid or truncated .pqseal file.');
     }
 
+    const fileHash = crypto.createHash('sha256');
     const prefix = await readExact(inHandle, 9, 0);
+    if (prefix.length !== 9) {
+      throw new Error('Invalid or truncated .pqseal file.');
+    }
+    fileHash.update(prefix);
+
     if (!prefix.subarray(0, 4).equals(MAGIC)) {
       throw new Error('Invalid file format: missing PQSL magic header.');
     }
@@ -551,6 +577,11 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
     }
 
     const headerBytes = await readExact(inHandle, headerLen, 9);
+    if (headerBytes.length !== headerLen) {
+      throw new Error('Input file was truncated while reading header.');
+    }
+    fileHash.update(headerBytes);
+
     const parsed = parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys);
     dek = parsed.dek;
     const { noncePrefix, chunkSize, m, n, headerHash } = parsed;
@@ -570,6 +601,10 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
       }
 
       const encChunk = await readExact(inHandle, toRead, offset);
+      if (encChunk.length !== toRead) {
+        throw new Error('Input file was truncated during decryption.');
+      }
+      fileHash.update(encChunk);
       offset += encChunk.length;
       const isFinal = offset >= fileSize;
 
@@ -591,13 +626,38 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
       chunkIndex++;
     }
 
+    // Ensure no trailing bytes were appended to the file during decryption
+    const trailing = await readExact(inHandle, 1, offset);
+    if (trailing.length > 0) {
+      throw new Error('Input file was modified (appended) during decryption.');
+    }
+
+    const actualDigest = fileHash.digest();
+
+    if (expectedDigestBuf && !crypto.timingSafeEqual(actualDigest, expectedDigestBuf)) {
+      throw new Error('Input file SHA-256 changed during decryption (possible TOCTOU tampering).');
+    }
+
+    if (options.verify) {
+      const { sigEnvelope, signerPubKey } = options.verify;
+      const vRes = verifyDigestSignature(actualDigest, sigEnvelope, signerPubKey);
+      if (!vRes.valid) {
+        throw new Error(`Signature verification failed on decrypted ciphertext: ${vRes.reason}`);
+      }
+    }
+
     await outHandle.sync();
     await outHandle.close();
     outHandle = null;
     await fs.rename(tempPath, outputPath);
     success = true;
 
-    return { bytesDecrypted: totalPlainBytes, chunks: chunkIndex, threshold: { m, n } };
+    return {
+      bytesDecrypted: totalPlainBytes,
+      chunks: chunkIndex,
+      threshold: { m, n },
+      fileSha256: actualDigest.toString('hex'),
+    };
   } finally {
     if (dek) dek.fill(0);
     if (inHandle) await inHandle.close();

@@ -1,5 +1,7 @@
 export {
   PROTOCOL_VERSION,
+  LEGACY_PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
   assertBase64ByteLength,
   validateScryptParams,
   validateHybridPublicKey,
@@ -7,11 +9,15 @@ export {
   unlockPrivateKey,
   wrapSecret,
   unwrapSecret,
+  computePublicKeyFingerprint,
+  normalizeFingerprintHex,
+  matchesFingerprint,
 } from './keys.js';
 
 export {
   MAGIC,
   FORMAT_VERSION,
+  LEGACY_FORMAT_VERSION,
   DEFAULT_CHUNK_SIZE,
   MIN_CHUNK_SIZE,
   MAX_CHUNK_SIZE,
@@ -33,11 +39,14 @@ export {
   unlockSigningKey,
   hashFileStream,
   signFileStream,
+  verifyDigestSignature,
   verifyFileStream,
 } from './signatures.js';
 
 export {
   ENV_HEADER_PREFIX,
+  LEGACY_ENV_HEADER_PREFIX,
+  MAX_ENV_FILE_SIZE,
   sealEnvContent,
   unsealEnvContent,
   sealEnvFile,

@@ -15,9 +15,9 @@ export const LEGACY_ENV_HEADER_PREFIX = '# pq-seal-env-v2:';
 export const ENC_VALUE_V3_REGEX = /^ENC\[PQSL-v3,iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
 export const ENC_VALUE_V2_REGEX = /^ENC\[PQSL-v2,iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
 export const ENC_VALUE_REGEX = /^ENC\[PQSL-v[23],iv:([A-Za-z0-9+/=]+),tag:([A-Za-z0-9+/=]+),ct:([A-Za-z0-9+/=]*)\]$/;
+export const MAX_ENV_FILE_SIZE = 10 * 1024 * 1024; // 10 MiB
 const MAX_ENV_HEADER_SIZE = 1024 * 1024; // 1 MiB
 const SUITE_NAME = 'ML-KEM-768+X25519+AES-256-GCM';
-
 export function buildEnvWrapContext(version, format, suite, m, n, keyCount) {
   return crypto
     .createHash('sha256')
@@ -144,7 +144,9 @@ export function sealEnvContent(content, recipientsInput, options = {}) {
   if (typeof content !== 'string') {
     throw new TypeError('Env content must be a string.');
   }
-
+if (Buffer.byteLength(content, 'utf8') > MAX_ENV_FILE_SIZE) {
+    throw new Error(`Env content exceeds MAX_ENV_FILE_SIZE (${MAX_ENV_FILE_SIZE} bytes).`);
+  }
   const recipients = Array.isArray(recipientsInput) ? recipientsInput : [recipientsInput];
   if (recipients.length === 0 || recipients.length > 255) {
     throw new Error('Between 1 and 255 recipients are required.');
@@ -276,7 +278,9 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
   if (typeof sealedContent !== 'string') {
     throw new TypeError('Sealed env content must be a string.');
   }
-
+if (Buffer.byteLength(sealedContent, 'utf8') > MAX_ENV_FILE_SIZE) {
+    throw new Error(`Sealed env content exceeds MAX_ENV_FILE_SIZE (${MAX_ENV_FILE_SIZE} bytes).`);
+  }
   const unlockedKeys = Array.isArray(unlockedKeysInput) ? unlockedKeysInput : [unlockedKeysInput];
   const lines = sealedContent.split(/\r?\n/);
 
@@ -436,6 +440,10 @@ export function unsealEnvContent(sealedContent, unlockedKeysInput) {
 
 export async function sealEnvFile(inputPath, outputPath, recipientsInput, options = {}) {
   assertDistinctPaths(inputPath, outputPath);
+  const stat = await fs.stat(inputPath);
+  if (stat.size > MAX_ENV_FILE_SIZE) {
+    throw new Error(`Env file "${inputPath}" (${stat.size} bytes) exceeds MAX_ENV_FILE_SIZE (${MAX_ENV_FILE_SIZE} bytes).`);
+  }
   const content = await fs.readFile(inputPath, 'utf8');
   const res = sealEnvContent(content, recipientsInput, options);
   const tempPath = buildTempPath(outputPath);
@@ -451,6 +459,10 @@ export async function sealEnvFile(inputPath, outputPath, recipientsInput, option
 
 export async function unsealEnvFile(inputPath, outputPath, unlockedKeysInput) {
   assertDistinctPaths(inputPath, outputPath);
+  const stat = await fs.stat(inputPath);
+  if (stat.size > MAX_ENV_FILE_SIZE) {
+    throw new Error(`Sealed env file "${inputPath}" (${stat.size} bytes) exceeds MAX_ENV_FILE_SIZE (${MAX_ENV_FILE_SIZE} bytes).`);
+  }
   const content = await fs.readFile(inputPath, 'utf8');
   const res = unsealEnvContent(content, unlockedKeysInput);
   const tempPath = buildTempPath(outputPath);
