@@ -37,6 +37,7 @@ The following issues were identified through adversarial self-testing, external 
 | **F-06** | Low | **Unsigned `signedAt` & optional `signerId` check:** Signature timestamp was not authenticated, and missing `signerPubKey.id` skipped ID matching. | Bound `signedAt` into the `pq-seal-v3` signing message and enforced mandatory non-empty `id` / `signerId` validation in `src/signatures.js`. | `v3.8.0` |
 | **F-07** | Medium | **Secret-indexed `EXP`/`LOG` lookup tables in Shamir `GF(2^8)`:** Lookup tables introduced cache-timing risk. | Replaced lookup tables with branchless, fixed-iteration `GF(2^8)` multiplication and inversion in `src/shamir.js` and `docs/index.html`. | `v3.7.0` / `v3.8.0` |
 | **F-08** | Medium | **Regex backtracking (ReDoS) & Web UI DOM XSS risks:** Flagged by CodeQL static analysis. | Replaced complex regexes with linear-time parsing and switched all Web UI DOM updates to safe `textContent` / `replaceChildren` APIs. | `v3.5.0` |
+| **F-09** | High | **Control-character smuggling in `.env` comments/blank lines (parser differential):** A lone CR (`\r`), NEL (`\u0085`), LS/PS (`\u2028`/`\u2029`), or C0/DEL character inside a comment/blank line could pass through as a comment while downstream `.env` parsers treat it as a line break and inject variables. | Updated `isBlankOrCommentEnvLine` in `src/env.js` and `docs/index.html` to reject unsafe control characters (allowing tab `\t`), causing them to fail closed on seal/unseal and be flagged by `inspect`; added `Env 9` test. | `v3.8.1`
 
 ## 3. Known Limitations & Honest Disclosure
 

@@ -53,9 +53,9 @@ inputs:
     required: false
     default: 'false'
   package-version:
-    description: 'Version of @hama-o/pq-seal to run (or "local" to execute the action repository CLI)'
+    description: 'Use "local" (default, recommended) to run this action tag with its pinned lockfile, or specify an npm version'
     required: false
-    default: '3.7.0'
+    default: 'local'
 
 runs:
   using: 'composite'
@@ -146,6 +146,9 @@ runs:
         fi
 
         if [ "$PQ_PKG_VERSION" = "local" ]; then
+          if [ ! -d "${GITHUB_ACTION_PATH}/node_modules/@noble/post-quantum" ]; then
+            (cd "${GITHUB_ACTION_PATH}" && npm ci --omit=dev --no-audit --no-fund)
+          fi
           node "${GITHUB_ACTION_PATH}/src/cli.js" "${ARGS[@]}"
         else
           CLI_DIR="${RUNNER_TEMP:-/tmp}/pq-seal-cli-${PQ_PKG_VERSION}"
