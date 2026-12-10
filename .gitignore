@@ -4,3 +4,6 @@ node_modules/
 *.env
 *.pqseal
 *.pqsig
+# Allow immutable test fixtures
+!tests/fixtures/
+!tests/fixtures/**
