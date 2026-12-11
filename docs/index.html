@@ -34,7 +34,7 @@
         </div>
         <div class="field">
           <label for="newKeyPass">Passphrase (for scrypt key protection)</label>
-          <input id="newKeyPass" type="password" placeholder="Strong passphrase" value="DemoPass2026!" />
+          <input id="newKeyPass" type="password" placeholder="Enter a strong passphrase" />
         </div>
         <button id="btnAddKey">Generate Keypair</button>
         <button id="btnImportKey" class="secondary">Import .pub / .priv JSON</button>
@@ -91,7 +91,7 @@
       <div class="row row-mt">
         <div class="field field-md">
           <label for="decPassphrase">Passphrase (used if key is locked)</label>
-          <input id="decPassphrase" type="password" placeholder="Leave default if same as key" value="DemoPass2026!" />
+          <input id="decPassphrase" type="password" placeholder="Passphrase to unlock selected key(s)" />
         </div>
         <button id="btnDecrypt">Unseal & Authenticate</button>
         <button id="btnDownloadPlain" class="secondary" disabled>Download Recovered File</button>

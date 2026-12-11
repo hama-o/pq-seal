@@ -460,8 +460,32 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
 
   try {
     inHandle = await fs.open(inputPath, 'r');
-    const { size: fileSize } = await inHandle.stat();
-    outHandle = await fs.open(tempPath, 'wx');
+    const stat = await inHandle.stat();
+    if (stat.isDirectory()) {
+      throw new Error(`Input path "${inputPath}" is a directory.`);
+    }
+
+    // Non-regular files (FIFOs, named pipes, process substitution /dev/fd/*) report stat.size === 0.
+    // Stream them sequentially via encryptStream instead of relying on stat.size.
+    if (!stat.isFile()) {
+      const rs = inHandle.createReadStream();
+      outHandle = await fs.open(tempPath, 'wx', 0o600);
+      const ws = outHandle.createWriteStream({ autoClose: false });
+      const res = await encryptStream(rs, ws, recipientsInput, options);
+      await new Promise((resolve, reject) => {
+        ws.once('error', reject);
+        ws.end(resolve);
+      });
+      await outHandle.sync();
+      await outHandle.close();
+      outHandle = null;
+      await fs.rename(tempPath, outputPath);
+      success = true;
+      return res;
+    }
+
+    const fileSize = stat.size;
+    outHandle = await fs.open(tempPath, 'wx', 0o600);
 
     await outHandle.write(fullHeader);
 
@@ -480,6 +504,9 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
       while (offset < fileSize) {
         const toRead = Math.min(chunkSize, fileSize - offset);
         const chunk = await readExact(inHandle, toRead, offset);
+        if (chunk.length === 0) {
+          throw new Error('Input file was truncated during encryption.');
+        }
         offset += chunk.length;
         const isFinal = offset >= fileSize;
 
@@ -547,8 +574,13 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
 
   try {
     inHandle = await fs.open(inputPath, 'r');
-    const { size: fileSize } = await inHandle.stat();
-
+    const stat = await inHandle.stat();
+    if (!stat.isFile()) {
+      throw new Error(
+        `Input path "${inputPath}" is not a regular file. Use "-" (stdin) to decrypt from a pipe.`
+      );
+    }
+    const fileSize = stat.size;
     if (fileSize < 9 + AUTH_TAG_LEN) {
       throw new Error('Invalid or truncated .pqseal file.');
     }

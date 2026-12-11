@@ -1,5 +1,8 @@
 # pq-seal
 
+**Zero-Server, Post-Quantum Threshold Secret Sealing & Hybrid File Encryption.**
+`pq-seal` requires **no server, no cloud KMS, and no account**—protecting critical files (`.env`, backups, vault archives) locally against *Harvest Now, Decrypt Later* quantum attacks while enforcing **M-of-N Separation of Duties**.
+
 [![npm version](https://img.shields.io/npm/v/%40hama-o%2Fpq-seal.svg)](https://www.npmjs.com/package/@hama-o/pq-seal)
 [![Security Tests](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hama-o/pq-seal/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -7,8 +10,6 @@
 
 > **Live Web UI (100% Client-Side, Local Bundle):** [Try pq-seal online](https://hama-o.github.io/pq-seal/) | **Protocol Spec & KATs:** [SPEC.md](SPEC.md) | **Threat Model:** [THREAT_MODEL.md](THREAT_MODEL.md) | **Self-Audit:** [AUDIT.md](AUDIT.md) | **Security Policy:** [SECURITY.md](SECURITY.md) | **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 
-**Post-Quantum Threshold Secret Sealing & Hybrid File Encryption.**
-`pq-seal` protects critical files (`.env`, backups, vault archives) against *Harvest Now, Decrypt Later* quantum attacks while enforcing **M-of-N Separation of Duties**—ensuring no single custodian can recover a sealed secret alone.
 
 ## Architecture (4-Layer Design — `pq-seal-v3`)
 ```text
@@ -23,7 +24,7 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
    Optional Detached Hybrid Signature (ML-DSA-65 / FIPS 204 + Ed25519, signed timestamp)
 ```
 
-## Key Features (v3.9.0)
+## Key Features (v3.9.1)
 - **M-of-N Post-Quantum Threshold Sealing:** Split recovery authority across `N` custodians requiring any `M` to cooperate (`2 <= M <= N <= 255`), using branchless, table-free `GF(2^8)` Shamir arithmetic.
 - **Hardened Hybrid KEM (`pq-seal-v3`):** Combines `ML-KEM-768 + X25519` with X-Wing-style transcript hashing (`ephPub || recPub || pqCt || recPqPub`) and header-context AAD binding, with immutable `v3.7.0` fixtures verifying backward compatibility for legacy `pq-seal-v2` files.
 - **TOCTOU-Safe Hybrid Signatures (`ML-DSA-65 + Ed25519`):** Supports **Encrypt-then-Sign** and **Verify-then-Decrypt** with mandatory `signerId` matching, authenticated `signedAt` timestamps, and in-pass ciphertext `SHA-256` verification before atomic `fsync`/`rename`.
@@ -140,6 +141,7 @@ pq-seal seal-env .env alice.pub.json .env.pqseal --expect-fp sha256:<64-hex-char
 
 # Pin signer public key fingerprint during verify-then-decrypt
 pq-seal decrypt vault.pqseal alice.priv.json recovered.env --verify officer.sign.pub.json --expect-fp sha256:<64-hex-chars>
+```
 
 ## Programmatic API (Node.js ESM)
 ```javascript
@@ -168,7 +170,7 @@ Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
 | **Key Generation** | 178.46 ms *(incl. scrypt)* | 1836.89 ms *(unencrypted)* |
 | **Encrypt (1 MB)** | 16.89 ms *(streaming)* | 1.87 ms *(in-memory)* |
 | **Decrypt (1 MB)** | 17.36 ms *(streaming)* | 12.24 ms *(in-memory)* |
-| **Quantum Resistant?** | Yes (NIST FIPS 203) | No (Vulnerable to Shor's Algorithm) |
+| **Quantum Resistant?** | Hybrid ML-KEM-768 (FIPS 203) + X25519 | No (Vulnerable to Shor's Algorithm) |
 
 ## Security & Audit Status
 This project has completed an internal self-audit with documented findings and remediations ([AUDIT.md](AUDIT.md)), a formal protocol specification with deterministic Known-Answer Tests ([SPEC.md](SPEC.md)), and an explicit threat model ([THREAT_MODEL.md](THREAT_MODEL.md)), but has **not** undergone an independent third-party cryptographic audit. See [SECURITY.md](SECURITY.md) before using for high-value production secrets.

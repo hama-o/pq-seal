@@ -2,6 +2,14 @@
 
 All notable changes to `@hama-o/pq-seal` are documented in this file.
 
+## [3.9.1] - 2026-12-11
+### Security & Bug Fixes
+- **Non-Regular File / FIFO Handling (`src/stream.js`):** Fixed silent `0 bytes` data loss when encrypting non-regular files (such as Unix FIFOs or process substitution `<(...)`) by streaming them sequentially via `encryptStream`; rejected directories explicitly and guarded against infinite loops if an input file is truncated mid-read.
+- **`.env` Escaped-Quote Fail-Closed Fix (`src/env.js`):** Updated `hasUnclosedQuote` to handle backslash-escaped quotes across single (`'`), double (`"`), and backtick (`` ` ``) delimiters, preventing multiline smuggling discrepancies with `dotenv`. Set explicit `0o600` mode on sealed `.env` temp files (Unix).
+- **Atomic Verification Guard (`src/cli.js`):** Blocked combining `decrypt --verify` with `stdout` (`-`) output to preserve TOCTOU-safe signature verification.
+- **Web UI Passphrase Hygiene (`docs/index.html`, `docs/app.js`):** Removed hardcoded `DemoPass2026!` defaults and in-memory `passphraseHint`; `Quick Setup` now generates a fresh random per-session passphrase via `crypto.getRandomValues()`.
+- **Regression Tests:** Added `tests/hardening-v391.test.js` covering all four fixes.
+
 ## [3.9.0] - 2026-12-10
 ### Security
 - **TOCTOU Race Protection on `verify-then-decrypt` (`F-10`):** `decryptFileStream` now computes the `SHA-256` digest of the exact ciphertext bytes read from the open file descriptor during decryption and verifies both `expectedSha256` and the detached hybrid signature (`verifyDigestSignature`) before `fsync`/`rename`, atomically deleting the `0600`/`wx` temp file on mismatch.

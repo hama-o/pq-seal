@@ -32,6 +32,9 @@ Rotating a sealed file changes its ciphertext and header, which **invalidates an
 ### `.env` Metadata & Value-Length Disclosure
 In `.env` mode, variable names, ordering, comments, and approximate plaintext value lengths remain visible (because `AES-256-GCM` ciphertext length equals plaintext length). See [THREAT_MODEL.md](THREAT_MODEL.md) for full details and mitigations.
 
+### File Permissions on Windows
+POSIX file modes (`0o600`) applied to private keys and decrypted files are enforced on Unix-like systems (Linux/macOS) only. On Windows, rely on NTFS ACLs and full-disk encryption (e.g., BitLocker).
+
 ## Reporting a Vulnerability
 If you discover a cryptographic flaw, implementation bug, or security vulnerability:
 

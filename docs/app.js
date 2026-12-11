@@ -13,7 +13,11 @@ import {
 } from './pqseal-web.js';
 
 const $ = (id) => document.getElementById(id);
-const custodians = new Map(); // id -> { id, publicKey?, privateKey?, passphraseHint?, fpShort? }
+function generateSessionDemoPassphrase() {
+  const bytes = crypto.getRandomValues(new Uint8Array(18));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+const custodians = new Map(); // id -> { id, publicKey?, privateKey?, fpShort? }
 let currentPlainFile = null;  // { name, bytes }
 let currentSealed = null;     // { name, bytes }
 let decryptInput = null;      // { name, bytes, headerObj }
@@ -156,7 +160,7 @@ $('btnAddKey').onclick = async () => {
   const t0 = performance.now();
   const { publicKey, privateKey } = await generateHybridKeypair(id, pass);
   const fp = await computePublicKeyFingerprint(publicKey);
-  custodians.set(id, { id, publicKey, privateKey, passphraseHint: pass, fpShort: fp.short });
+  custodians.set(id, { id, publicKey, privateKey, fpShort: fp.short });
   renderCustodians();
   setStatus('keyStatus', 'ok', `[+] Generated "${id}" (${fp.short}) in ${(performance.now() - t0).toFixed(0)} ms.`);
 };
@@ -164,14 +168,16 @@ $('btnAddKey').onclick = async () => {
 $('btnQuickDemo').onclick = async () => {
   setStatus('keyStatus', 'warn', 'Generating 3 demo custodians (alice, bob, charlie)...');
   const t0 = performance.now();
+  const demoPass = generateSessionDemoPassphrase();
   for (const name of ['alice', 'bob', 'charlie']) {
-    const { publicKey, privateKey } = await generateHybridKeypair(name, 'DemoPass2026!');
+    const { publicKey, privateKey } = await generateHybridKeypair(name, demoPass);
     const fp = await computePublicKeyFingerprint(publicKey);
-    custodians.set(name, { id: name, publicKey, privateKey, passphraseHint: 'DemoPass2026!', fpShort: fp.short });
+    custodians.set(name, { id: name, publicKey, privateKey, fpShort: fp.short });
   }
   $('thresholdM').value = 2;
+  $('decPassphrase').value = demoPass;
   renderCustodians();
-  setStatus('keyStatus', 'ok', `[+] Ready! 3 custodians created in ${(performance.now() - t0).toFixed(0)} ms (Passphrase: DemoPass2026!).`);
+  setStatus('keyStatus', 'ok', `[+] Ready! 3 demo custodians created in ${(performance.now() - t0).toFixed(0)} ms (demo session only; not recommended for real secrets).`);
 };
 
 $('btnImportKey').onclick = () => $('fileKeyImport').click();
@@ -326,14 +332,15 @@ $('btnDecrypt').onclick = async () => {
     if (!decryptInput) throw new Error('Load a .pqseal file first.');
     const selectedIds = [...document.querySelectorAll('.dec-rec-cb:checked')].map((el) => el.value);
     if (selectedIds.length === 0) throw new Error('Select at least M custodians to cooperate.');
-    const fallbackPass = $('decPassphrase').value;
+    const pass = $('decPassphrase').value;
+    if (!pass) throw new Error('Enter the passphrase to unlock the selected private key(s).');
 
     setStatus('decStatus', 'warn', 'Unlocking scrypt private keys & reconstructing secret...');
     const t0 = performance.now();
     const unlocked = [];
     for (const id of selectedIds) {
       const c = custodians.get(id);
-      unlocked.push(await unlockPrivateKey(c.privateKey, fallbackPass || c.passphraseHint));
+      unlocked.push(await unlockPrivateKey(c.privateKey, pass));
     }
 
     const { plainBytes, chunks, headerObj } = await unsealBytesPQSL(decryptInput.bytes, unlocked);
@@ -386,12 +393,14 @@ $('btnUnsealEnv').onclick = async () => {
     if (!sealed.trim()) throw new Error('Paste a sealed .env first.');
     const selectedIds = [...document.querySelectorAll('.dec-rec-cb:checked')].map((el) => el.value);
     if (selectedIds.length === 0) throw new Error('Select at least M custodians in Section 3.');
-    const fallbackPass = $('decPassphrase').value;
+    const pass = $('decPassphrase').value;
+    if (!pass) throw new Error('Enter the passphrase to unlock the selected private key(s).');
+
     setStatus('envStatus', 'warn', 'Unlocking scrypt keys & unsealing .env...');
     const unlocked = [];
     for (const id of selectedIds) {
       const c = custodians.get(id);
-      unlocked.push(await unlockPrivateKey(c.privateKey, fallbackPass || c.passphraseHint));
+      unlocked.push(await unlockPrivateKey(c.privateKey, pass));
     }
     const res = await unsealEnvBrowser(sealed, unlocked);
     $('envEditor').value = res.plaintextContent;

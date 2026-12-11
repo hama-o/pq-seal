@@ -70,7 +70,19 @@ export function isBlankOrCommentEnvLine(line) {
   const trimmed = line.trim();
   return trimmed.length === 0 || trimmed.startsWith('#');
 }
+const COMMENT_SECRET_HINT_REGEX =
+  /(?:^|[^A-Za-z0-9_])(?:password|passwd|secret|api[_-]?key|token|private[_-]?key|sk_live_|ghp_|AKIA[0-9A-Z]{16})\s*[:=]/i;
 
+export function findPotentialSecretComments(lines) {
+  const warnedLines = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith('#') && COMMENT_SECRET_HINT_REGEX.test(trimmed)) {
+      warnedLines.push(i + 1);
+    }
+  }
+  return warnedLines;
+}
 export function parseEnvLine(line) {
   const eqIdx = line.indexOf('=');
   if (eqIdx === -1) return null;
@@ -98,21 +110,17 @@ export function hasUnclosedQuote(rawValue) {
   if (trimmed.length === 0) return false;
 
   const first = trimmed[0];
-  if (first === '"') {
+  if (first === '"' || first === "'" || first === '`') {
     for (let i = 1; i < trimmed.length; i++) {
       if (trimmed[i] === '\\') {
         i++;
         continue;
       }
-      if (trimmed[i] === '"') {
+      if (trimmed[i] === first) {
         return false;
       }
     }
     return true;
-  }
-
-  if (first === "'" || first === '`') {
-    return trimmed.indexOf(first, 1) === -1;
   }
 
   return false;
@@ -265,6 +273,7 @@ if (Buffer.byteLength(content, 'utf8') > MAX_ENV_FILE_SIZE) {
       sealedContent: outLines.join('\n'),
       encryptedCount,
       threshold: { m, n },
+      commentSecretWarnings: findPotentialSecretComments(lines),
     };
   } finally {
     dek.fill(0);
@@ -448,9 +457,9 @@ export async function sealEnvFile(inputPath, outputPath, recipientsInput, option
   const res = sealEnvContent(content, recipientsInput, options);
   const tempPath = buildTempPath(outputPath);
   try {
-    await fs.writeFile(tempPath, res.sealedContent, { encoding: 'utf8', flag: 'wx' });
+    await fs.writeFile(tempPath, res.sealedContent, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     await fs.rename(tempPath, outputPath);
-    return { encryptedCount: res.encryptedCount, threshold: res.threshold };
+    return { encryptedCount: res.encryptedCount, threshold: res.threshold, commentSecretWarnings: res.commentSecretWarnings };
   } catch (err) {
     await fs.unlink(tempPath).catch(() => {});
     throw err;

@@ -637,6 +637,12 @@ async function main() {
       if (fromStdin && flags.verify) {
         throw new Error('Cannot use --verify when reading ciphertext from stdin ("-").');
       }
+      if (toStdout && flags.verify) {
+        throw new Error(
+          'Cannot use --verify when writing decrypted plaintext to stdout ("-"). ' +
+          'Decrypt to a file path for atomic TOCTOU-safe signature verification.'
+        );
+      }
       if (!flags.verify && flags['expect-fp'] !== undefined) {
         throw new Error('--expect-fp on decrypt requires --verify <signPub>.');
       }
@@ -734,6 +740,12 @@ async function main() {
         `[+] Sealed ${res.encryptedCount} .env keys (${res.threshold.m}-of-${res.threshold.n} [${ids}], git-diff friendly) -> ${outputFile}`,
         toStdout
       );
+      if (res.commentSecretWarnings && res.commentSecretWarnings.length > 0) {
+        process.stderr.write(
+          `[!] Warning: Comment(s) on line(s) ${res.commentSecretWarnings.join(', ')} appear to contain secret-like text. ` +
+          `Comments remain plaintext in .env.pqseal.\n`
+        );
+      }
     } else if (command === 'unseal-env') {
       const [inputFile, privKeysArg, outputFile] = positional;
       if (!inputFile || !privKeysArg || !outputFile) {

@@ -1,6 +1,6 @@
 # pq-seal v3 Cryptographic Protocol Specification
 
-- **Status:** Stable (Reference Implementation: v3.8.0)
+- **Status:** Stable (Reference Implementation: v3.9.1)
 - **Protocol Identifier:** `pq-seal-v3` (with backward-compatible read/decrypt/verify/rotate support for legacy `pq-seal-v2`)
 - **Primary Goals:** Post-Quantum Hybrid Encryption, Streaming Large-File Support, Passphrase-Protected Keys, M-of-N Threshold Secret Sharing, and Fail-Closed `.env` Value Sealing.
 
@@ -70,6 +70,11 @@ To wrap a secret payload `P` (either a 32-byte `DEK` or a 33-byte `shareIndex ||
 7. Encrypt `P` with `AES-256-GCM(WK, iv, P, AAD)` to produce `(wrappedSecret, authTag)`.
 
 *(Legacy `pq-seal-v2` archives use `info = "pq-seal-v2:wrap:ML-KEM-768+X25519" || recipientId` and `AAD = info`, and remain supported for decryption and rotation.)*
+
+### 4.1 Design Rationale (Custom X-Wing-Inspired Combiner vs. IETF X-Wing / HPKE)
+- **Security Goal:** Prevent ciphertext/key re-binding and key-substitution attacks by mixing both shared secrets (`X25519` + `ML-KEM-768`) with a full transcript hash (`ephX25519Pub || recX25519Pub || pqCipherText || recMlKemPub`) and binding non-circular header metadata into the share-wrapping AAD.
+- **Not Literal X-Wing or HPKE:** `pq-seal-v3` uses a **custom hybrid combiner** inspired by X-Wing's transcript-binding principle—it is **not** wire-compatible with the IETF X-Wing draft (which specifies `SHA3-256` and a 32-byte seed-derived key format) or RFC 9180 HPKE, and does not carry X-Wing's published security proof.
+- **Why `HKDF-SHA256`:** Chosen for native `WebCrypto` compatibility across Node.js and browsers without introducing additional JS cryptographic dependencies or bloating the local Web UI bundle. Any future adoption of standardized X-Wing/HPKE would be introduced as a new versioned format (`pq-seal-v4`) while preserving `v3`/`v2` read compatibility.
 
 ---
 

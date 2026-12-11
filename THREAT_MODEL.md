@@ -34,3 +34,5 @@ This document defines what `pq-seal` is designed to protect against, what it exp
    When decrypting binary streams to `stdout`, each chunk is authenticated before emission, but earlier chunks are written before later chunks are verified. Always decrypt to a file path for atomic all-or-nothing delivery.
 8. **Side-Channel Attacks Beyond Cache-Timing in Shamir:**
    While Shamir `GF(2^8)` avoids secret-indexed lookup tables, full constant-time guarantees depend on the underlying Node.js OpenSSL / WebCrypto and `@noble/post-quantum` implementations.
+9. **Unix File Permissions (`0o600`) on Windows:**
+   POSIX file modes (`0o600`) enforced on private keys, decrypted files, and temporary files apply to **Unix-like systems (Linux/macOS)** only. On **Windows**, Node.js POSIX modes do not configure NTFS ACLs or provide equivalent user isolation; rely on OS-level NTFS permissions and full-disk encryption (e.g., BitLocker).
