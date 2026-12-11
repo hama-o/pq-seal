@@ -22,6 +22,10 @@ import {
   inspectFile,
   computePublicKeyFingerprint,
   matchesFingerprint,
+  parseDurationMs,
+  unwrapShareFromFile,
+  verifyShareForFile,
+  combineSharesAndDecryptFile,
   MAX_ENV_FILE_SIZE,
 } from './crypto.js';
 
@@ -56,8 +60,11 @@ Usage:
   pq-seal verify <file> <sig.pqsig> <signPubKey> [--expect-fp <sha256>]
   pq-seal inspect <file> [--json]
   pq-seal fingerprint <pubKey1[,pubKey2,...]> [--json]
+  pq-seal unwrap-share <file.pqseal|env.pqseal> <privKey> <out.pqshare> [--passphrase-file <file>]
+  pq-seal verify-share <file.pqseal|env.pqseal> <privKey> [--passphrase-file <file>]
+  pq-seal combine <file.pqseal|env.pqseal> <share1,share2[,...]> <out> [--force]
 
-Key verification:
+  Key verification:
   Use --expect-fp <fp1[,fp2,...]> with encrypt, seal-env, rotate, rotate-env, verify, or decrypt --verify
   to pin recipient/signer public key SHA-256 fingerprints before use.
 
@@ -528,7 +535,12 @@ function loadPublicKeys(pubKeysArg) {
     .filter(Boolean)
     .map((p) => readBoundedJsonFile(p, 'public key file'));
 }
-
+function buildVerifyTimeOptions(flags) {
+  const opts = {};
+  if (flags['max-age'] !== undefined) opts.maxAgeMs = parseDurationMs(flags['max-age']);
+  if (flags['min-signed-at'] !== undefined) opts.minSignedAt = flags['min-signed-at'];
+  return opts;
+}
 async function main() {
   const [, , command, ...rest] = process.argv;
 
@@ -600,7 +612,6 @@ async function main() {
       if (toStdout && flags.sign) {
         throw new Error('Cannot use --sign when writing ciphertext to stdout ("-").');
       }
-
       const pubKeys = loadPublicKeys(pubKeysArg);
       verifyExpectedFingerprints(pubKeys, flags['expect-fp']);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
@@ -670,8 +681,9 @@ async function main() {
         const sigPath = flags.sig || `${inputFile}.pqsig`;
         const sigEnvelope = readBoundedJsonFile(sigPath, 'signature file');
         const signPub = readBoundedJsonFile(flags.verify, 'signing public key file');
-        verifyExpectedFingerprints([signPub], flags['expect-fp']);
-        const vRes = await verifyFileStream(inputFile, sigEnvelope, signPub);
+verifyExpectedFingerprints([signPub], flags['expect-fp']);
+const timeOpts = buildVerifyTimeOptions(flags);
+const vRes = await verifyFileStream(inputFile, sigEnvelope, signPub, timeOpts);
         if (!vRes.valid) throw new Error(`Signature verification failed before decryption: ${vRes.reason}`);
         const signFp = computePublicKeyFingerprint(signPub);
         logInfo(
@@ -846,7 +858,7 @@ async function main() {
       const sigEnvelope = readBoundedJsonFile(sigFile, 'signature file');
       const signPub = readBoundedJsonFile(signPubFile, 'signing public key file');
       verifyExpectedFingerprints([signPub], flags['expect-fp']);
-      const res = await verifyFileStream(inputFile, sigEnvelope, signPub);
+      const res = await verifyFileStream(inputFile, sigEnvelope, signPub, buildVerifyTimeOptions(flags));
       if (!res.valid) {
         console.error(`[!] INVALID SIGNATURE: ${res.reason}`);
         process.exit(1);
@@ -912,6 +924,45 @@ async function main() {
         console.log(`Header SHA256: ${sanitizeTerminalText(info.headerSha256)}`);
         console.log(`Notice:        ${info.notice}`);
       }
+      } else if (command === 'unwrap-share') {
+   const [inputFile, privKeyPath, outSharePath] = positional;
+   if (!inputFile || !privKeyPath || !outSharePath) {
+     showHelp();
+     process.exit(1);
+   }
+   assertOutputPathAvailable(outSharePath, flags.force);
+   const [unlocked] = await unlockCustodianKeys(privKeyPath, flags);
+   const shareEnv = await unwrapShareFromFile(inputFile, unlocked);
+   await writeAtomicTextFile(outSharePath, JSON.stringify(shareEnv, null, 2), 0o600);
+   console.log(
+     `[+] Unwrapped share for custodian "${sanitizeTerminalText(shareEnv.custodianId)}" ` +
+     `(${shareEnv.threshold.m}-of-${shareEnv.threshold.n}, ${shareEnv.format}) -> ${outSharePath}`
+   );
+ } else if (command === 'verify-share') {
+   const [inputFile, privKeyPath] = positional;
+   if (!inputFile || !privKeyPath) {
+     showHelp();
+     process.exit(1);
+   }
+   const [unlocked] = await unlockCustodianKeys(privKeyPath, flags);
+   const res = await verifyShareForFile(inputFile, unlocked);
+   console.log(
+     `[+] READY: Custodian "${sanitizeTerminalText(res.custodianId)}" can unwrap share for ${inputFile} ` +
+     `(${res.threshold.m}-of-${res.threshold.n}, ${res.format})`
+   );
+ } else if (command === 'combine') {
+   const [inputFile, sharesArg, outputFile] = positional;
+   if (!inputFile || !sharesArg || !outputFile) {
+     showHelp();
+     process.exit(1);
+   }
+   assertOutputPathAvailable(outputFile, flags.force);
+   const sharePaths = sharesArg.split(',').map((s) => s.trim()).filter(Boolean);
+   const shareEnvelopes = sharePaths.map((p) => readBoundedJsonFile(p, 'share file'));
+   const res = await combineSharesAndDecryptFile(inputFile, shareEnvelopes, outputFile);
+   console.log(
+     `[+] Combined ${res.threshold.m}-of-${res.threshold.n} shares & decrypted ${inputFile} (${res.format}) -> ${outputFile}`
+   );
     } else {
       showHelp();
     }

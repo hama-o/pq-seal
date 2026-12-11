@@ -2,7 +2,16 @@
 
 All notable changes to `@hama-o/pq-seal` are documented in this file.
 
+## [3.11.0] - 2026-12-12
+### Added
+- **Cross-Device Share Transport (`src/shares.js`, `src/cli.js`):** Added `unwrap-share`, `verify-share`, and `combine` commands for both binary `.pqseal` and `.env.pqseal` files, binding each `.pqshare` envelope to `headerSha256` and `format`, rejecting duplicate `custodianId` or Shamir `x` coordinates, and delegating decryption via `precomputedDek` without duplicating crypto loops.
+- **Signature Timestamp Policy (`src/signatures.js`, `src/cli.js`):** Added `--max-age <30s|15m|24h|7d>` and `--min-signed-at <ISO>` to `verify` and `decrypt --verify`, rejecting >60s future clock skew and legacy `v2` signatures.
+- **Documentation & Tests:** Added Section 3 to `THREAT_MODEL.md`, `.pqshare` & timestamp specs to `SPEC.md`, updated `AUDIT.md`/`SECURITY.md`, and added `tests/v311-shares-time.test.js`.
+
 ## [3.10.0] - 2026-12-11
+
+- **macOS FIFO/Process-Substitution Fix (`src/stream.js`):** Replaced mixed `FileHandle`/stream wrappers for non-regular files with direct sequential `FileHandle.read(..., null)` reads, fixing silent hangs on macOS FIFOs and `/dev/fd/*`.
+
 ### Security & Reliability
 - **Explicit Overwrite Guard (`--force`):** CLI commands (`encrypt`, `decrypt`, `seal-env`, `unseal-env`, `sign`, and non-`--in-place` `rotate` / `rotate-env`) now refuse to overwrite existing output files by default; pass `--force` to overwrite intentionally.
 - **Minimum Passphrase Length:** `keygen` and `keygen-sign` now enforce a minimum passphrase length of 8 characters (unlocking existing keys remains backward-compatible).

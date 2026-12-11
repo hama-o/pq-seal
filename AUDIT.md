@@ -1,8 +1,8 @@
-# pq-seal v3.10.0 — Security Self-Audit, Findings & Architecture Review
+# pq-seal v3.11.0 — Security Self-Audit, Findings & Architecture Review
 
 > **Status:** Internal Security Self-Audit + Adversarial Review + Automated Static Analysis (Not an independent third-party cryptographic audit).
 > **Protocol:** `pq-seal-v3` (with backward-compatible read/decrypt/verify support for legacy `pq-seal-v2`).
-> **Scope:** `src/keys.js`, `src/stream.js`, `src/shamir.js`, `src/signatures.js`, `src/env.js`, `src/rotate.js`, `src/inspect.js`, `src/cli.js`, `docs/index.html`, `docs/vendor/noble-bundle.js`, `action.yml`, `.github/workflows/ci.yml`.
+> **Scope:** `src/keys.js`, `src/stream.js`, `src/shamir.js`, `src/signatures.js`, `src/env.js`, `src/rotate.js`, `src/inspect.js`, `src/shares.js`, `src/cli.js`, `docs/index.html`, `docs/vendor/noble-bundle.js`, `action.yml`, `.github/workflows/ci.yml`.
 
 ## 1. Cryptographic & Security Controls Verification
 
@@ -22,6 +22,9 @@
 | **Web UI Supply Chain** | All `@noble/*` dependencies bundled locally into `docs/vendor/noble-bundle.js` via `esbuild`; zero external CDN imports; strict `Content-Security-Policy` (`connect-src 'none'`) | Verified (`docs/index.html`) |
 | **CLI Passphrase Hardening** | Hidden TTY prompt, `--passphrase-file` (`chmod 600` check on Unix, single trailing newline stripped, no secret leakage in errors) | Verified (`tests/cli.test.js`) |
 | **Type & Static Analysis (CI)** | Automated `tsc --noEmit` (`tests/types.test.ts`) + GitHub CodeQL (0 open alerts) | Verified (CI / CodeQL) |
+| **Overwrite & Passphrase Hardening (`v3.10.0`)** | Refuses to overwrite existing output files unless `--force` is passed; enforces 8-char minimum passphrase on `keygen`/`keygen-sign`; standardizes `0o600` on `stdin` temp files | Verified (`tests/v310-hardening.test.js`) |
+| **Cross-Device Share Transport (`v3.11.0`)** | `src/shares.js` binds `.pqshare` envelopes to `headerSha256` and `format`, rejects duplicate `custodianId` and Shamir `x` coordinates, writes `0o600`/`wx`, and delegates decryption via `precomputedDek` | Verified (`tests/v311-shares-time.test.js`) |
+| **Signature Timestamp Policy (`v3.11.0`)** | Enforces `--max-age` and `--min-signed-at` on `pq-seal-v3` signatures, rejects >60s future clock skew, and rejects legacy `v2` signatures where `signedAt` is unsigned | Verified (`tests/v311-shares-time.test.js`) |
 
 ## 2. Security Review Findings & Remediations History
 
@@ -41,6 +44,9 @@ The following issues were identified through adversarial self-testing, external 
 | **F-10** | Medium | **TOCTOU race in `verify-then-decrypt`:** `decrypt --verify` verified the signature on the input path and then reopened the file for decryption, allowing a local attacker with write access to swap the file with an unsigned ciphertext between the two steps. | Kept fast-fail pre-verification and added in-pass `SHA-256` hashing of the exact ciphertext bytes read from the open file descriptor in `src/stream.js`, verifying both `expectedSha256` and the hybrid signature via `verifyDigestSignature` before `fsync`/`rename`; added TOCTOU swap test (`V39 1`). | `v3.9.0` |
 | **F-11** | Low | **Unbounded JSON / `.env` reads & unchecked private key permissions:** Key/signature JSON files and `.env` inputs were read into memory without size caps, and private key files did not warn on overly broad Unix permissions. | Enforced `256 KiB` cap on key/signature JSON files in `src/cli.js`, `10 MiB` cap on `.env` inputs in `src/env.js` & `src/cli.js`, and Unix `> 0600` permission warnings on private keys (`V39 2–3`). | `v3.9.0` |
 | **F-12** | Medium | **Web UI `'unsafe-inline'` CSP & CLI/Web protocol drift risk:** Inline `<script>` and `<style>` blocks required `'unsafe-inline'` in CSP, and browser crypto logic lacked automated cross-compatibility tests against the CLI. | Extracted DOM-free `docs/pqseal-web.js`, UI controller `docs/app.js`, and `docs/styles.css`; tightened CSP to `script-src 'self'; style-src 'self'` with zero `'unsafe-inline'`, added `100 MiB` browser file limit and `tests/web-interop.test.js` in CI. | `v3.9.0` 
+| **F-13** | Medium | **`.env` escaped-quote smuggling, FIFO 0-byte loss, `decrypt --verify` to `stdout`, and hardcoded Web UI demo password:** Escaped quotes bypassed `hasUnclosedQuote`, non-regular Unix FIFOs encrypted as 0 bytes, `stdout` output weakened TOCTOU verification, and Web UI used a static demo passphrase. | Fixed `hasUnclosedQuote` across `'`, `"`, and `` ` ``; routed non-regular files sequentially; blocked `decrypt --verify` with `-` (`stdout`); generated random per-session Web UI demo passphrases (`tests/hardening-v391.test.js`). | `v3.9.1` |
+| **F-14** | Low | **Silent file overwrites, weak keygen passphrases, and macOS FIFO hangs:** Output files could be overwritten without intent, short passphrases were accepted on keygen, and mixed `FileHandle`/stream reads hung on macOS FIFOs and `/dev/fd/*`. | Enforced `--force` for overwrites, 8-char minimum passphrase on `keygen`/`keygen-sign`, and sequential `FileHandle.read(..., null)` for non-regular files (`tests/v310-hardening.test.js`). | `v3.10.0` |
+
 
 ## 3. Known Limitations & Honest Disclosure
 
@@ -60,3 +66,5 @@ The following issues were identified through adversarial self-testing, external 
 - Audit fail-closed `.env` parsing and `keyCount` integrity checks in `src/env.js` and `src/inspect.js`.
 - Review CLI passphrase handling, `--passphrase-file` permission checks, ANSI sanitization, and `stdin`/`stdout` guardrails in `src/cli.js`.
 - Audit browser-to-CLI binary & `.env` interoperability and local vendored bundle integrity in `docs/index.html`.
+- Audit `src/shares.js` for `headerSha256`/`format` binding, duplicate `custodianId` and Shamir `x` coordinate rejection, and `precomputedDek` zeroization.
+- Audit signature timestamp enforcement (`parseDurationMs`, `--max-age`, `--min-signed-at`, future clock-skew limit, and `v2` rejection) in `src/signatures.js`.
