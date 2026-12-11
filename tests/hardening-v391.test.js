@@ -117,11 +117,12 @@ async function runTests() {
 
       const payload = 'hello-from-unix-fifo-stream-12345';
       const writer = spawn('sh', ['-c', `printf '%s' "${payload}" > "${fifoPath}"`]);
-      const encRes = await encryptFileStream(fifoPath, fifoOut, [kp.publicKey]);
-      await new Promise((resolve, reject) => {
+      const writerDone = new Promise((resolve, reject) => {
         writer.once('error', reject);
         writer.once('close', resolve);
       });
+      const encRes = await encryptFileStream(fifoPath, fifoOut, [kp.publicKey]);
+      await writerDone;
 
       assert.equal(encRes.bytesEncrypted, Buffer.byteLength(payload));
       await decryptFileStream(fifoOut, fifoRestored, [unlocked]);
