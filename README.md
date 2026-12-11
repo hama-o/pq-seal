@@ -24,7 +24,7 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
    Optional Detached Hybrid Signature (ML-DSA-65 / FIPS 204 + Ed25519, signed timestamp)
 ```
 
-## Key Features (v3.10.0)
+## Key Features (v3.11.0)
 - **M-of-N Post-Quantum Threshold Sealing:** Split recovery authority across `N` custodians requiring any `M` to cooperate (`2 <= M <= N <= 255`), using branchless, table-free `GF(2^8)` Shamir arithmetic.
 - **Hardened Hybrid KEM (`pq-seal-v3`):** Combines `ML-KEM-768 + X25519` with X-Wing-style transcript hashing (`ephPub || recPub || pqCt || recPqPub`) and header-context AAD binding, with immutable `v3.7.0` fixtures verifying backward compatibility for legacy `pq-seal-v2` files.
 - **TOCTOU-Safe Hybrid Signatures (`ML-DSA-65 + Ed25519`):** Supports **Encrypt-then-Sign** and **Verify-then-Decrypt** with mandatory `signerId` matching, authenticated `signedAt` timestamps, and in-pass ciphertext `SHA-256` verification before atomic `fsync`/`rename`.
@@ -35,6 +35,8 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
 - **Safe Metadata Inspection (`inspect`) & Zero-Plaintext Rotation:** Inspect `M-of-N` policies and `.env` key names without a private key (`--json` supported) with ANSI sanitization, and rotate/revoke custodians in place (`rotate` / `rotate-env --in-place`) with `fsync` durability and `.pqsig` invalidation warnings.
 - **Zero-Server Web UI (Strict CSP, Zero `'unsafe-inline'`):** 100% client-side browser app with locally bundled `@noble/*` cryptography (zero external CDNs), DOM-free crypto module (`docs/pqseal-web.js`), strict `script-src 'self'; style-src 'self'; connect-src 'none'` CSP, `100 MiB` browser file cap, and automated `CLI ↔ Web` interoperability tests in CI.
 - **TypeScript, Supply-Chain & CI/CD Ready:** Ships with CI-verified `index.d.ts`, deterministic KATs in `SPEC.md`, SHA-pinned GitHub Actions, OIDC Trusted Publishing (`npm publish --provenance`), and an official GitHub Action executing from its pinned lockfile.
+- **Cross-Device Share Transport (`unwrap-share`, `verify-share`, `combine`):** Custodians can unwrap or verify their Shamir share on separate machines without sharing long-term private keys, with `headerSha256` replay binding and duplicate-coordinate protection.
+- **Signature Freshness & Overwrite Guards:** Enforce `--max-age` / `--min-signed-at` on `v3` signatures, require `--force` before overwriting existing output files, and enforce an 8-character minimum passphrase on `keygen`/`keygen-sign`.
 
 ## Roadmap
 - [x] **v2.0.0 – v2.3.0:** `scrypt` private keys, `PQSL v2` binary streaming, M-of-N Shamir threshold sharing, hybrid signatures (`ML-DSA-65` + `Ed25519`), and client-side Web UI.
@@ -42,6 +44,8 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
 - [x] **v3.5.0 – v3.7.0:** TypeScript definitions (`index.d.ts`), CodeQL hardening, hidden passphrase prompts, `--passphrase-file`, table-free `GF(2^8)` Shamir, `inspect`, and `stdin`/`stdout` piping.
 - [x] **v3.8.0 – v3.8.1:** Protocol `pq-seal-v3` (X-Wing KEM binding, share context AAD, signed `signedAt`, `v2` compatibility), fail-closed `.env` parser + control-char smuggling fix (`F-09`), local Web UI bundle with reproducible CI diff checks, and lockfile-pinned GitHub Action defaults.
 - [x] **v3.9.0:** TOCTOU-safe `verify-then-decrypt`, key/signature/`env` size caps & Unix key permission warnings, `fingerprint` & `--expect-fp` pinning, zero-`'unsafe-inline'` Web UI with DOM-free `CLI ↔ Web` CI interop tests, immutable `v3.7.0` compat fixtures, `THREAT_MODEL.md`, deterministic `SPEC.md` KATs, SHA-pinned CI, and OIDC Trusted Publishing (`--provenance`).
+- [x] **v3.10.0:** Explicit `--force` overwrite guard, 8-char minimum keygen passphrase, fair 1 MB file-to-file benchmark, macOS FIFO/process-substitution fix, and cross-OS CI + clean `npm pack` smoke test.
+- [x] **v3.11.0:** Cross-device share transport (`unwrap-share`, `verify-share`, `combine`) for binary and `.env` files, plus signature timestamp verification (`--max-age`, `--min-signed-at`).
 
 ## Installation (npm)
 ```bash
@@ -94,6 +98,9 @@ pq-seal encrypt vault.env alice.pub.json,bob.pub.json,charlie.pub.json vault.pqs
 
 # Verify signature BEFORE decrypting
 pq-seal decrypt vault.pqseal alice.priv.json,charlie.priv.json recovered.env --passphrase-file alice.pass,charlie.pass --verify officer.sign.pub.json
+
+# Verify signature freshness (rejects signatures older than 24h or legacy v2 signatures)
+pq-seal verify vault.pqseal vault.pqseal.pqsig officer.sign.pub.json --max-age 24h
 ```
 
 ### 3. Git-Diff-Friendly `.env` Value Encryption
@@ -142,6 +149,17 @@ pq-seal seal-env .env alice.pub.json .env.pqseal --expect-fp sha256:<64-hex-char
 # Pin signer public key fingerprint during verify-then-decrypt
 pq-seal decrypt vault.pqseal alice.priv.json recovered.env --verify officer.sign.pub.json --expect-fp sha256:<64-hex-chars>
 ```
+### 8. Cross-Device Share Transport (`unwrap-share`, `verify-share`, `combine`)
+```bash
+# On Alice's machine: check readiness and unwrap her share (0600)
+pq-seal verify-share vault.pqseal alice.priv.json
+pq-seal unwrap-share vault.pqseal alice.priv.json alice.pqshare
+
+# On Charlie's machine: unwrap his share
+pq-seal unwrap-share vault.pqseal charlie.priv.json charlie.pqshare
+
+# On the combiner host: reconstruct DEK and decrypt without private keys
+pq-seal combine vault.pqseal alice.pqshare,charlie.pqshare recovered.env
 
 ## Programmatic API (Node.js ESM)
 ```javascript

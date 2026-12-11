@@ -177,7 +177,7 @@ function prepareEncryptionHeader(recipientsInput, options = {}) {
   }
 }
 
-function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys) {
+function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys, precomputedDek = null) {
   const fullHeader = Buffer.concat([prefix, headerBytes]);
   const headerHash = crypto.createHash('sha256').update(fullHeader).digest();
 
@@ -227,7 +227,12 @@ function parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys) {
           ),
         }
       : { protocolVersion: LEGACY_PROTOCOL_VERSION };
-
+  if (precomputedDek) {
+  if (!Buffer.isBuffer(precomputedDek) || precomputedDek.length !== 32) {
+    throw new Error('precomputedDek must be a 32-byte Buffer.');
+  }
+  return { dek: Buffer.from(precomputedDek), noncePrefix, chunkSize: headerObj.chunkSize, m, n, headerHash };
+}
   let dek;
   if (n === 1) {
     const key = unlockedKeys[0];
@@ -650,7 +655,7 @@ export async function decryptFileStream(inputPath, outputPath, unlockedKeysInput
     }
     fileHash.update(headerBytes);
 
-    const parsed = parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys);
+    const parsed = parseAndUnwrapHeader(prefix, headerBytes, unlockedKeys, options.precomputedDek || null);
     dek = parsed.dek;
     const { noncePrefix, chunkSize, m, n, headerHash } = parsed;
 

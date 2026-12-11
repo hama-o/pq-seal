@@ -13,6 +13,8 @@ This document defines what `pq-seal` is designed to protect against, what it exp
 | **TOCTOU Race on `verify-then-decrypt`** | `decryptFileStream` computes the SHA-256 digest of the exact ciphertext bytes read from the open file descriptor during decryption and verifies the hybrid signature (`ML-DSA-65 + Ed25519`) before `fsync`/`rename`. |
 | **Private Key Theft at Rest** | Private keys are encrypted with `scrypt` (`N=32768, r=8, p=1`) + `AES-256-GCM` with version-bound AAD, created with `0600` permissions on Unix, and warn on overly broad permissions. |
 | **Web UI Supply-Chain & Exfiltration** | Zero third-party CDNs; `@noble/*` is bundled locally with reproducible CI diff checks. Strict CSP (`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'`). |
+| **Cross-File Share Replay & Duplicate Share Forgery** | Each `.pqshare` envelope binds `headerSha256` and `format`; `combine` rejects mismatched headers, duplicate `custodianId`, and duplicate/zero Shamir `x` coordinates. |
+| **Stale or Replayed Signatures** | Optional `--max-age` and `--min-signed-at` policies enforce freshness on `pq-seal-v3` signed timestamps and reject legacy `v2` signatures. |
 
 ## 2. Explicit Non-Goals & Out-of-Scope Threats
 
@@ -36,3 +38,16 @@ This document defines what `pq-seal` is designed to protect against, what it exp
    While Shamir `GF(2^8)` avoids secret-indexed lookup tables, full constant-time guarantees depend on the underlying Node.js OpenSSL / WebCrypto and `@noble/post-quantum` implementations.
 9. **Unix File Permissions (`0o600`) on Windows:**
    POSIX file modes (`0o600`) enforced on private keys, decrypted files, and temporary files apply to **Unix-like systems (Linux/macOS)** only. On **Windows**, Node.js POSIX modes do not configure NTFS ACLs or provide equivalent user isolation; rely on OS-level NTFS permissions and full-disk encryption (e.g., BitLocker).
+
+## 3. Cross-Device Share Transport (`unwrap-share` / `combine`)
+
+When custodians unwrap Shamir shares on separate machines and transport them to a combiner host (`pq-seal unwrap-share` -> `pq-seal combine`), the following additional threats apply:
+
+1. **Share Interception in Transit:**
+   Each unwrapped share file (`type: "pq-seal-share", version: "pq-seal-v3" `) contains raw Shamir share material for a single file's DEK. If an attacker intercepts `M` unwrapped shares (or `M-1` shares plus compromises one custodian), they can reconstruct the DEK and decrypt the target file. **Mitigation:** Transmit `.pqshare` files over end-to-end encrypted channels (e.g., Signal, SSH/SCP, or encrypted USB), enforce `0600` permissions, and securely delete shares immediately after `combine`.
+2. **Cross-File Share Mixing / Replay:**
+   An attacker might feed shares unwrapped for File A into a `combine` operation for File B. **Mitigation:** Every `.pqshare` envelope binds `headerSha256` (and `format`) to the exact sealed file header; `combine` rejects any share whose `headerSha256` does not match the target file.
+3. **Combiner Host Compromise:**
+   The machine running `combine` reconstructs the DEK and plaintext in memory. Separation of duties protects **long-term custodian private keys** (which never leave each custodian's device), not the single-file plaintext on a compromised combiner host.
+4. **Signature Timestamp Policy (`--max-age` / `--min-signed-at`):**
+   Timestamp enforcement relies on the local clock of the verifying machine and is strictly rejected on legacy `pq-seal-v2` signatures where `signedAt` is not cryptographically bound.

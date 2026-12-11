@@ -181,8 +181,17 @@ export async function signFileStream(filePath, unlockedSignPriv) {
     signedAt,
   };
 }
-
-export function verifyDigestSignature(actualDigest, sigEnvelope, signerPubKey) {
+export function parseDurationMs(input) {
+  if (typeof input === 'number' && Number.isFinite(input) && input > 0) return input * 1000;
+  if (typeof input !== 'string') throw new Error('Invalid --max-age duration.');
+  const m = /^(\d+(?:\.\d+)?)\s*(s|m|h|d)?$/i.exec(input.trim());
+  if (!m) throw new Error(`Invalid duration "${input}". Use e.g. 30s, 15m, 24h, or 7d.`);
+  const mult = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[(m[2] || 's').toLowerCase()];
+  const ms = Number(m[1]) * mult;
+  if (!Number.isFinite(ms) || ms <= 0) throw new Error(`Invalid duration "${input}".`);
+  return ms;
+}
+export function verifyDigestSignature(actualDigest, sigEnvelope, signerPubKey, options = {}) {
   if (!Buffer.isBuffer(actualDigest) || actualDigest.length !== 32) {
     throw new Error('actualDigest must be a 32-byte SHA-256 Buffer.');
   }
@@ -247,11 +256,38 @@ export function verifyDigestSignature(actualDigest, sigEnvelope, signerPubKey) {
   if (!pqValid) {
     return { valid: false, reason: 'Post-Quantum ML-DSA-65 signature verification failed.' };
   }
-
+  if (options.maxAgeMs !== undefined || options.minSignedAt !== undefined) {
+  if (sigEnvelope.version !== PROTOCOL_VERSION) {
+    return { valid: false, reason: 'Timestamp checks require pq-seal-v3 signatures (signedAt is not signed in v2).' };
+  }
+  const signedMs = Date.parse(sigEnvelope.signedAt);
+  if (!Number.isFinite(signedMs)) {
+    return { valid: false, reason: `Invalid signedAt timestamp "${sigEnvelope.signedAt}".` };
+  }
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  if (options.maxAgeMs !== undefined) {
+    const ageMs = nowMs - signedMs;
+    if (ageMs < -60_000) {
+      return { valid: false, reason: `Signature timestamp "${sigEnvelope.signedAt}" is in the future.` };
+    }
+    if (ageMs > options.maxAgeMs) {
+      return { valid: false, reason: `Signature expired (signed at ${sigEnvelope.signedAt}, exceeds --max-age).` };
+    }
+  }
+  if (options.minSignedAt !== undefined) {
+    const minMs = typeof options.minSignedAt === 'number' ? options.minSignedAt : Date.parse(options.minSignedAt);
+    if (!Number.isFinite(minMs)) {
+      throw new Error(`Invalid --min-signed-at timestamp "${options.minSignedAt}".`);
+    }
+    if (signedMs < minMs) {
+      return { valid: false, reason: `Signature timestamp (${sigEnvelope.signedAt}) is older than --min-signed-at.` };
+    }
+  }
+}
   return { valid: true, signerId, fileSha256: sigEnvelope.fileSha256 };
 }
 
-export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
+export async function verifyFileStream(filePath, sigEnvelope, signerPubKey, options = {}) {
   if (
     !sigEnvelope ||
     !SUPPORTED_PROTOCOL_VERSIONS.includes(sigEnvelope.version) ||
@@ -263,5 +299,5 @@ export async function verifyFileStream(filePath, sigEnvelope, signerPubKey) {
     throw new Error('Provided public key is not a pq-seal signing public key.');
   }
   const actualDigest = await hashFileStream(filePath);
-  return verifyDigestSignature(actualDigest, sigEnvelope, signerPubKey);
+  return verifyDigestSignature(actualDigest, sigEnvelope, signerPubKey, options);
 }

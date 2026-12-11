@@ -283,7 +283,7 @@ if (Buffer.byteLength(content, 'utf8') > MAX_ENV_FILE_SIZE) {
 /**
  * Decrypts a sealed .env string (v3 or legacy v2) in memory without writing plaintext to disk.
  */
-export function unsealEnvContent(sealedContent, unlockedKeysInput) {
+export function unsealEnvContent(sealedContent, unlockedKeysInput, options = {}) {
   if (typeof sealedContent !== 'string') {
     throw new TypeError('Sealed env content must be a string.');
   }
@@ -351,7 +351,12 @@ if (Buffer.byteLength(sealedContent, 'utf8') > MAX_ENV_FILE_SIZE) {
 
   let dek;
   try {
-    if (n === 1) {
+    if (options.precomputedDek) {
+    if (!Buffer.isBuffer(options.precomputedDek) || options.precomputedDek.length !== 32) {
+      throw new Error('precomputedDek must be a 32-byte Buffer.');
+    }
+    dek = Buffer.from(options.precomputedDek);
+  } else if (n === 1) {
       const key = unlockedKeys[0];
       if (!key) throw new Error('Private key is required.');
       const rec =
@@ -466,14 +471,14 @@ export async function sealEnvFile(inputPath, outputPath, recipientsInput, option
   }
 }
 
-export async function unsealEnvFile(inputPath, outputPath, unlockedKeysInput) {
+export async function unsealEnvFile(inputPath, outputPath, unlockedKeysInput, options = {}) {
   assertDistinctPaths(inputPath, outputPath);
   const stat = await fs.stat(inputPath);
   if (stat.size > MAX_ENV_FILE_SIZE) {
     throw new Error(`Sealed env file "${inputPath}" (${stat.size} bytes) exceeds MAX_ENV_FILE_SIZE (${MAX_ENV_FILE_SIZE} bytes).`);
   }
   const content = await fs.readFile(inputPath, 'utf8');
-  const res = unsealEnvContent(content, unlockedKeysInput);
+  const res = unsealEnvContent(content, unlockedKeysInput, options);
   const tempPath = buildTempPath(outputPath);
   try {
     await fs.writeFile(tempPath, res.plaintextContent, { encoding: 'utf8', mode: 0o600, flag: 'wx' });

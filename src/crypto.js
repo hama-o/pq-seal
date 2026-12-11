@@ -41,6 +41,7 @@ export {
   signFileStream,
   verifyDigestSignature,
   verifyFileStream,
+  parseDurationMs,
 } from './signatures.js';
 
 export {
@@ -63,3 +64,8 @@ export {
   inspectEnvContent,
   inspectFile,
 } from './inspect.js';
+export {
+  unwrapShareFromFile,
+  verifyShareForFile,
+  combineSharesAndDecryptFile,
+} from './shares.js';

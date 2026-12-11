@@ -1,6 +1,6 @@
 # pq-seal v3 Cryptographic Protocol Specification
 
-- **Status:** Stable (Reference Implementation: v3.9.1)
+- **Status:** Stable (Reference Implementation: v3.11.0)
 - **Protocol Identifier:** `pq-seal-v3` (with backward-compatible read/decrypt/verify/rotate support for legacy `pq-seal-v2`)
 - **Primary Goals:** Post-Quantum Hybrid Encryption, Streaming Large-File Support, Passphrase-Protected Keys, M-of-N Threshold Secret Sharing, and Fail-Closed `.env` Value Sealing.
 
@@ -154,6 +154,13 @@ When `threshold.n > 1` and `2 <= threshold.m <= threshold.n <= 255`:
 4. During recovery, any `M` recipients unwrap their respective shares and combine them via Lagrange interpolation in $GF(2^8)$ to recover the `DEK`, then decrypt and authenticate the stream.
 5. **No VSS:** If fewer than `M` valid shares are provided, or if any share is corrupted, the reconstructed `DEK` fails `AES-256-GCM` authentication on chunk 0 without identifying which specific custodian's share was faulty.
 
+### 6.1 Detached Unwrapped Share Envelope (`.pqshare`)
+To support cross-device separation of duties (`unwrap-share` -> `combine`) without moving long-term custodian private keys:
+1. A custodian unwraps their recipient entry into a JSON envelope (`0o600`, `wx`):
+   `{ "version": "pq-seal-v3", "type": "pq-seal-share", "format": "<pqsl-v3|pq-seal-env-v3>", "headerSha256": "<hex>", "custodianId": "<id>", "threshold": { "m", "n" }, "share": "<base64>" }`.
+2. `share` MUST be 32 bytes when `n = 1` or 33 bytes (`x || shareBytes`) when `n > 1`.
+3. `combine` MUST verify that every share's `headerSha256` and `format` match the target sealed file, and MUST reject duplicate `custodianId` values or duplicate/zero Shamir `x` coordinates before reconstructing the `DEK`.
+
 ---
 
 ## 7. Detached Hybrid Digital Signatures (`.pqsig`)
@@ -175,7 +182,7 @@ AAD = "<version>:signing-key:scrypt-aes256gcm"
    *(Legacy `pq-seal-v2` signatures omit `signedAt` and remain verifiable.)*
 3. Sign `message` independently with both `Ed25519` and `ML-DSA-65` (NIST FIPS 204).
 4. Verification MUST validate non-empty matching `signerId` (between signature envelope and public key), `fileDigest` (using constant-time comparison), **and BOTH** `Ed25519` and `ML-DSA-65`. If either signature fails, verification MUST reject the file.
-
+5. **Optional Timestamp Policy (`--max-age` / `--min-signed-at`):** When enabled, verifiers MUST reject legacy `pq-seal-v2` signatures (where `signedAt` is not signed), reject timestamps more than 60 seconds in the future, and reject signatures older than `--max-age` or earlier than `--min-signed-at`.
 ---
 
 ## 8. Value-Only `.env` Format (`pq-seal-env-v3`) & Key Rotation
