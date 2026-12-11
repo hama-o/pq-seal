@@ -163,13 +163,13 @@ console.log(plaintextContent);
 ```
 
 ## Benchmark (vs. RSA-4096)
-Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
+Measured on a **1 MB file** (file-to-file on disk: `pq-seal v3` 64 KB streaming + atomic `fsync` vs. `RSA-4096 + AES-256-GCM` whole-file read/write):
 
-| Operation | pq-seal (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |
+| Operation | pq-seal v3 (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |
 | :--- | :--- | :--- |
-| **Key Generation** | 178.46 ms *(incl. scrypt)* | 1836.89 ms *(unencrypted)* |
-| **Encrypt (1 MB)** | 16.89 ms *(streaming)* | 1.87 ms *(in-memory)* |
-| **Decrypt (1 MB)** | 17.36 ms *(streaming)* | 12.24 ms *(in-memory)* |
+| **Key Generation** | 105.32 ms *(incl. scrypt)* | 1279.46 ms *(unencrypted)* |
+| **Encrypt File (1 MB)** | 16.06 ms *(chunked + atomic fsync)* | 5.01 ms *(whole-file write)* |
+| **Decrypt File (1 MB)** | 16.68 ms *(chunked + atomic fsync)* | 10.41 ms *(whole-file write)* |
 | **Quantum Resistant?** | Hybrid ML-KEM-768 (FIPS 203) + X25519 | No (Vulnerable to Shor's Algorithm) |
 
 ## Security & Audit Status
