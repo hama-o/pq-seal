@@ -11,9 +11,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
         node-version: [20.x, 22.x]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -87,3 +89,21 @@ jobs:
           passphrase-file: new.pass
       - name: Verify round-trip
         run: diff -u sample.env sample.restored.env
+
+  test-npm-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - name: Pack & install in a clean directory
+        run: |
+          TARBALL=$(npm pack --silent)
+          TMPDIR=$(mktemp -d)
+          cd "$TMPDIR"
+          npm init -y --silent
+          npm install --no-audit --no-fund "$GITHUB_WORKSPACE/$TARBALL"
+          npx pq-seal --version
+          node --input-type=module -e "import { generateHybridKeypair, sealEnvContent, unsealEnvContent, unlockPrivateKey } from '@hama-o/pq-seal'; const kp = generateHybridKeypair('ci', 'CleanInstall2026!'); const s = sealEnvContent('A=1\n', kp.publicKey); const u = unsealEnvContent(s.sealedContent, unlockPrivateKey(kp.privateKey, 'CleanInstall2026!')); if (u.plaintextContent !== 'A=1\n') process.exit(1); console.log('Clean npm install smoke test passed');"

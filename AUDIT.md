@@ -1,4 +1,4 @@
-# pq-seal v3.9.1 — Security Self-Audit, Findings & Architecture Review
+# pq-seal v3.10.0 — Security Self-Audit, Findings & Architecture Review
 
 > **Status:** Internal Security Self-Audit + Adversarial Review + Automated Static Analysis (Not an independent third-party cryptographic audit).
 > **Protocol:** `pq-seal-v3` (with backward-compatible read/decrypt/verify support for legacy `pq-seal-v2`).

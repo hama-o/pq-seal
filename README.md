@@ -24,7 +24,7 @@ Plaintext File ──▶ Chunked AES-256-GCM (64 KB streaming, headerHash + chun
    Optional Detached Hybrid Signature (ML-DSA-65 / FIPS 204 + Ed25519, signed timestamp)
 ```
 
-## Key Features (v3.9.1)
+## Key Features (v3.10.0)
 - **M-of-N Post-Quantum Threshold Sealing:** Split recovery authority across `N` custodians requiring any `M` to cooperate (`2 <= M <= N <= 255`), using branchless, table-free `GF(2^8)` Shamir arithmetic.
 - **Hardened Hybrid KEM (`pq-seal-v3`):** Combines `ML-KEM-768 + X25519` with X-Wing-style transcript hashing (`ephPub || recPub || pqCt || recPqPub`) and header-context AAD binding, with immutable `v3.7.0` fixtures verifying backward compatibility for legacy `pq-seal-v2` files.
 - **TOCTOU-Safe Hybrid Signatures (`ML-DSA-65 + Ed25519`):** Supports **Encrypt-then-Sign** and **Verify-then-Decrypt** with mandatory `signerId` matching, authenticated `signedAt` timestamps, and in-pass ciphertext `SHA-256` verification before atomic `fsync`/`rename`.
@@ -163,13 +163,13 @@ console.log(plaintextContent);
 ```
 
 ## Benchmark (vs. RSA-4096)
-Measured on a **1 MB payload** (64 KB streaming chunks vs. in-memory):
+Measured on a **1 MB file** (file-to-file on disk: `pq-seal v3` 64 KB streaming + atomic `fsync` vs. `RSA-4096 + AES-256-GCM` whole-file read/write):
 
-| Operation | pq-seal (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |
+| Operation | pq-seal v3 (ML-KEM-768 + X25519) | RSA-4096 + AES-256-GCM |
 | :--- | :--- | :--- |
-| **Key Generation** | 178.46 ms *(incl. scrypt)* | 1836.89 ms *(unencrypted)* |
-| **Encrypt (1 MB)** | 16.89 ms *(streaming)* | 1.87 ms *(in-memory)* |
-| **Decrypt (1 MB)** | 17.36 ms *(streaming)* | 12.24 ms *(in-memory)* |
+| **Key Generation** | 105.32 ms *(incl. scrypt)* | 1279.46 ms *(unencrypted)* |
+| **Encrypt File (1 MB)** | 16.06 ms *(chunked + atomic fsync)* | 5.01 ms *(whole-file write)* |
+| **Decrypt File (1 MB)** | 16.68 ms *(chunked + atomic fsync)* | 10.41 ms *(whole-file write)* |
 | **Quantum Resistant?** | Hybrid ML-KEM-768 (FIPS 203) + X25519 | No (Vulnerable to Shor's Algorithm) |
 
 ## Security & Audit Status

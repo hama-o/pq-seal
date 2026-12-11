@@ -2,6 +2,14 @@
 
 All notable changes to `@hama-o/pq-seal` are documented in this file.
 
+## [3.10.0] - 2026-12-11
+### Security & Reliability
+- **Explicit Overwrite Guard (`--force`):** CLI commands (`encrypt`, `decrypt`, `seal-env`, `unseal-env`, `sign`, and non-`--in-place` `rotate` / `rotate-env`) now refuse to overwrite existing output files by default; pass `--force` to overwrite intentionally.
+- **Minimum Passphrase Length:** `keygen` and `keygen-sign` now enforce a minimum passphrase length of 8 characters (unlocking existing keys remains backward-compatible).
+- **Consistent `0o600` Permissions:** Standardized `0o600` permissions on atomic temp files written from `stdin` (`encrypt`, `seal-env`) on Unix-like systems.
+- **Fair File-to-File Benchmark:** Updated `tests/benchmark.js` and `README.md` to compare file-to-file encryption/decryption fairly on a 1 MB payload.
+- **Cross-Platform CI & Clean npm Install Verification:** Expanded CI matrix to `ubuntu-latest`, `windows-latest`, and `macos-latest` (Node 20 & 22) and added a clean `npm pack` + install smoke test job (`test-npm-pack`).
+
 ## [3.9.1] - 2026-12-11
 ### Security & Bug Fixes
 - **Non-Regular File / FIFO Handling (`src/stream.js`):** Fixed silent `0 bytes` data loss when encrypting non-regular files (such as Unix FIFOs or process substitution `<(...)`) by streaming them sequentially via `encryptStream`; rejected directories explicitly and guarded against infinite loops if an input file is truncated mid-read.

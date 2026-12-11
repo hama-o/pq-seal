@@ -25,7 +25,15 @@ import {
   MAX_ENV_FILE_SIZE,
 } from './crypto.js';
 
-const BOOLEAN_FLAGS = new Set(['in-place', 'help', 'version', 'json']);
+const BOOLEAN_FLAGS = new Set(['in-place', 'help', 'version', 'json', 'force']);
+const MIN_PASSPHRASE_LENGTH = 8;
+
+function assertOutputPathAvailable(outputPath, force = false) {
+  if (outputPath === '-' || force) return;
+  if (fs.existsSync(outputPath)) {
+    throw new Error(`Refusing to overwrite existing file "${outputPath}". Pass --force to overwrite.`);
+  }
+}
 const MAX_JSON_FILE_SIZE = 256 * 1024; // 256 KiB cap for key and signature JSON files
 const PKG_VERSION = JSON.parse(
   fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')
@@ -65,6 +73,7 @@ Piping (stdin/stdout):
   When reading input from "-", passphrases must come from --passphrase-file or PQ_SEAL_PASSPHRASE.
 
 Options:
+  --force         Overwrite existing output files (refused by default)
   -v, --version   Show version
   -h, --help      Show this help message
 `);
@@ -555,6 +564,9 @@ async function main() {
         flags['passphrase-file'],
         `Enter passphrase to protect key "${id}": `
       );
+      if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
+        throw new Error(`Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters long.`);
+      }
       const { publicKey, privateKey } = generateHybridKeypair(id, passphrase);
       writeKeypairFiles(pubPath, publicKey, privPath, privateKey);
       console.log(`[+] Generated hybrid KEM keypair (id="${id}"): ${pubPath} & ${privPath}`);
@@ -570,6 +582,9 @@ async function main() {
         flags['passphrase-file'],
         `Enter passphrase to protect signing key "${id}": `
       );
+      if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
+        throw new Error(`Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters long.`);
+      }
       const { publicKey, privateKey } = generateSigningKeypair(id, passphrase);
       writeKeypairFiles(pubPath, publicKey, privPath, privateKey);
       console.log(`[+] Generated hybrid signing keypair (ML-DSA-65 + Ed25519, id="${id}"): ${pubPath} & ${privPath}`);
@@ -581,6 +596,7 @@ async function main() {
       }
       const fromStdin = inputFile === '-';
       const toStdout = outputFile === '-';
+      assertOutputPathAvailable(outputFile, flags.force);
       if (toStdout && flags.sign) {
         throw new Error('Cannot use --sign when writing ciphertext to stdout ("-").');
       }
@@ -595,7 +611,7 @@ async function main() {
       } else if (fromStdin && toStdout) {
         res = await encryptStream(process.stdin, process.stdout, pubKeys, { threshold });
       } else if (fromStdin) {
-        res = await writeWithAtomicStream(outputFile, undefined, (ws) =>
+        res = await writeWithAtomicStream(outputFile, 0o600, (ws) =>
           encryptStream(process.stdin, ws, pubKeys, { threshold })
         );
       } else {
@@ -622,6 +638,7 @@ async function main() {
         const unlockedSign = unlockSigningKey(encSignPriv, signPass);
         const sigEnvelope = await signFileStream(outputFile, unlockedSign);
         const sigOut = `${outputFile}.pqsig`;
+        assertOutputPathAvailable(sigOut, flags.force);
         fs.writeFileSync(sigOut, JSON.stringify(sigEnvelope, null, 2));
         console.log(`[+] Signed ${outputFile} (ML-DSA-65 + Ed25519) -> ${sigOut}`);
       }
@@ -633,6 +650,7 @@ async function main() {
       }
       const fromStdin = inputFile === '-';
       const toStdout = outputFile === '-';
+      assertOutputPathAvailable(outputFile, flags.force);
 
       if (fromStdin && flags.verify) {
         throw new Error('Cannot use --verify when reading ciphertext from stdin ("-").');
@@ -694,6 +712,7 @@ async function main() {
         showHelp();
         process.exit(1);
       }
+      if (!inPlace) assertOutputPathAvailable(outputFile, flags.force);
       const oldUnlocked = await unlockCustodianKeys(oldPrivArg, flags);
       const newPubKeys = loadPublicKeys(newPubArg);
       verifyExpectedFingerprints(newPubKeys, flags['expect-fp']);
@@ -718,6 +737,7 @@ async function main() {
       }
       const fromStdin = inputFile === '-';
       const toStdout = outputFile === '-';
+      assertOutputPathAvailable(outputFile, flags.force);
       const pubKeys = loadPublicKeys(pubKeysArg);
       verifyExpectedFingerprints(pubKeys, flags['expect-fp']);
       const threshold = flags.threshold !== undefined ? Number(flags.threshold) : undefined;
@@ -731,7 +751,7 @@ async function main() {
         if (toStdout) {
           await writeStdoutUtf8(res.sealedContent);
         } else {
-          await writeAtomicTextFile(outputFile, res.sealedContent);
+          await writeAtomicTextFile(outputFile, res.sealedContent, 0o600);
         }
       }
 
@@ -754,6 +774,7 @@ async function main() {
       }
       const fromStdin = inputFile === '-';
       const toStdout = outputFile === '-';
+      assertOutputPathAvailable(outputFile, flags.force);
       const unlockedKeys = await unlockCustodianKeys(privKeysArg, flags, { stdinInUse: fromStdin });
 
       let res;
@@ -781,6 +802,7 @@ async function main() {
         showHelp();
         process.exit(1);
       }
+      if (!inPlace) assertOutputPathAvailable(outputFile, flags.force);
       const oldUnlocked = await unlockCustodianKeys(oldPrivArg, flags);
       const newPubKeys = loadPublicKeys(newPubArg);
       verifyExpectedFingerprints(newPubKeys, flags['expect-fp']);
@@ -812,6 +834,7 @@ async function main() {
       const unlockedSign = unlockSigningKey(encSignPriv, pass);
       const sigEnvelope = await signFileStream(inputFile, unlockedSign);
       const outPath = outSigFile || `${inputFile}.pqsig`;
+      assertOutputPathAvailable(outPath, flags.force);
       fs.writeFileSync(outPath, JSON.stringify(sigEnvelope, null, 2));
       console.log(`[+] Signed ${inputFile} (ML-DSA-65 + Ed25519, id="${unlockedSign.id}") -> ${outPath}`);
     } else if (command === 'verify') {

@@ -466,22 +466,58 @@ export async function encryptFileStream(inputPath, outputPath, recipientsInput, 
     }
 
     // Non-regular files (FIFOs, named pipes, process substitution /dev/fd/*) report stat.size === 0.
-    // Stream them sequentially via encryptStream instead of relying on stat.size.
+    // Read sequentially using position=null instead of relying on stat.size or stream wrappers.
     if (!stat.isFile()) {
-      const rs = inHandle.createReadStream();
       outHandle = await fs.open(tempPath, 'wx', 0o600);
-      const ws = outHandle.createWriteStream({ autoClose: false });
-      const res = await encryptStream(rs, ws, recipientsInput, options);
-      await new Promise((resolve, reject) => {
-        ws.once('error', reject);
-        ws.end(resolve);
-      });
+      await outHandle.write(fullHeader);
+
+      const readBuf = Buffer.allocUnsafe(chunkSize);
+      let pending = Buffer.alloc(0);
+      let chunkIndex = 0;
+      let bytesEncrypted = 0;
+
+      while (true) {
+        const { bytesRead } = await inHandle.read(readBuf, 0, chunkSize, null);
+        if (bytesRead === 0) break;
+        const piece = Buffer.from(readBuf.subarray(0, bytesRead));
+        pending = pending.length === 0 ? piece : Buffer.concat([pending, piece]);
+
+        while (pending.length > chunkSize) {
+          const block = pending.subarray(0, chunkSize);
+          pending = pending.subarray(chunkSize);
+
+          const nonce = buildNonce(noncePrefix, chunkIndex, false);
+          const aad = buildChunkAAD(headerHash, chunkIndex, false);
+          const cipher = crypto.createCipheriv('aes-256-gcm', dek, nonce);
+          cipher.setAAD(aad);
+
+          const encrypted = Buffer.concat([cipher.update(block), cipher.final(), cipher.getAuthTag()]);
+          await outHandle.write(encrypted);
+          bytesEncrypted += block.length;
+          chunkIndex++;
+        }
+      }
+
+      const finalNonce = buildNonce(noncePrefix, chunkIndex, true);
+      const finalAad = buildChunkAAD(headerHash, chunkIndex, true);
+      const finalCipher = crypto.createCipheriv('aes-256-gcm', dek, finalNonce);
+      finalCipher.setAAD(finalAad);
+
+      const finalEncrypted = pending.length > 0
+        ? Buffer.concat([finalCipher.update(pending), finalCipher.final(), finalCipher.getAuthTag()])
+        : (finalCipher.final(), finalCipher.getAuthTag());
+
+      await outHandle.write(finalEncrypted);
+      bytesEncrypted += pending.length;
+      chunkIndex++;
+
       await outHandle.sync();
       await outHandle.close();
       outHandle = null;
       await fs.rename(tempPath, outputPath);
       success = true;
-      return res;
+
+      return { bytesEncrypted, chunks: chunkIndex, threshold: { m, n } };
     }
 
     const fileSize = stat.size;
