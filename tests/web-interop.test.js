@@ -10,6 +10,7 @@ if (!globalThis.crypto?.subtle || !globalThis.crypto?.getRandomValues) {
 }
 
 import * as cli from '../src/crypto.js';
+import { hasUnclosedQuote as cliHasUnclosedQuote } from '../src/env.js';
 import * as web from '../docs/pqseal-web.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -118,6 +119,55 @@ async function runWebInteropTests() {
     assert.equal(/<style[\s>]/i.test(html), false, 'docs/index.html must not contain inline <style> blocks');
     assert.equal(/\sstyle="/i.test(html), false, 'docs/index.html must not contain inline style="..." attributes');
     console.log('[PASS] WebInterop 4: Web parser bounds, control-char defense & strict zero-unsafe-inline CSP verified');
+
+    const quoteValues = [
+      "'abc\\'",
+      '"abc\\"',
+      '`abc\\`',
+      "'abc\\\\'",
+      '"abc\\\\"',
+      '`abc\\\\`',
+      "'plain'",
+      '"plain"',
+      '`plain`',
+    ];
+    for (const rawValue of quoteValues) {
+      assert.equal(
+        web.hasUnclosedQuote(rawValue),
+        cliHasUnclosedQuote(rawValue),
+        `CLI/Web hasUnclosedQuote differential for ${JSON.stringify(rawValue)}`
+      );
+    }
+
+    const sneakyEnvCases = [
+      `KEY='abc\\'\n# password is hunter2`,
+      'KEY=`abc\\`\n# leaked`',
+      `KEY="abc\\"\n# leaked"`,
+      `KEY='unclosed`,
+      `KEY="unclosed`,
+      'KEY=`unclosed',
+      `KEY='abc\\\\\\'`,
+    ];
+    for (const sample of sneakyEnvCases) {
+      assert.throws(
+        () => cli.sealEnvContent(sample, [cliAlice.publicKey]),
+        /Unclosed quote|Unsupported or malformed/i,
+        `CLI must reject ${JSON.stringify(sample)}`
+      );
+      await assert.rejects(
+        () => web.sealEnvBrowser(sample, [webBob.publicKey], 1),
+        /Unclosed quote|Unsupported or malformed/i,
+        `Web must reject ${JSON.stringify(sample)}`
+      );
+    }
+
+    const validQuotedEnv = "SAFE_SINGLE='abc\\\\'\nSAFE_DOUBLE=\"hello \\\"world\\\"\"\nSAFE_TICK=`abc\\\\`\n";
+    const webQuotedSealed = await web.sealEnvBrowser(validQuotedEnv, [webBob.publicKey], 1);
+    assert.equal(
+      cli.unsealEnvContent(webQuotedSealed.sealedContent, [cliUnlockedBob]).plaintextContent,
+      validQuotedEnv
+    );
+    console.log('[PASS] WebInterop 5: escaped-quote fail-closed parser parity (single, double, backtick)');
 
     console.log('\nAll pq-seal CLI <-> Web interoperability tests passed successfully.');
   } finally {

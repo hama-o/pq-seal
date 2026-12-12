@@ -609,14 +609,13 @@ export function hasUnclosedQuote(rawValue) {
   const trimmed = rawValue.trimEnd();
   if (trimmed.length === 0) return false;
   const first = trimmed[0];
-  if (first === '"') {
+  if (first === '"' || first === "'" || first === '`') {
     for (let i = 1; i < trimmed.length; i++) {
       if (trimmed[i] === '\\') { i++; continue; }
-      if (trimmed[i] === '"') return false;
+      if (trimmed[i] === first) return false;
     }
     return true;
   }
-  if (first === "'" || first === '`') return trimmed.indexOf(first, 1) === -1;
   return false;
 }
 
